@@ -1,0 +1,11 @@
+# Secret keys — never commit these
+.env
+service_account.json
+sync_state.json
+
+# macOS
+.DS_Store
+
+# Python cache
+__pycache__/
+*.pyc

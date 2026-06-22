@@ -1,0 +1,489 @@
+[
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.1 Gym single entry price (₪25)",
+        "messages": [
+            "תגיד, מה המחיר של כניסה פעם אחת לחדר הכושר?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "25"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.2 Pool single entry price (₪35)",
+        "messages": [
+            "כמה יעלה לי להיכנס לבריכה ליום אחד?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "35"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.3 Gym monthly subscription (₪145)",
+        "messages": [
+            "אפשר לקבל מחיר של מנוי חודשי לחדר הכושר?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "145"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.4 Pool 10-entry card (₪350)",
+        "messages": [
+            "מה העלות של כרטיסייה של עשר כניסות לבריכה?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "350"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.5 Combined monthly subscription (₪240)",
+        "messages": [
+            "רציתי לדעת מה המחיר למנוי משולב של חדר כושר ובריכה לחודש?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "240"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.6 Pool water temperature (29°C)",
+        "messages": [
+            "המים בבריכה מחוממים? מה הטמפרטורה שלהם?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "29"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.7 App name is 'אופק מודיעין'",
+        "messages": [
+            "איך קוראים לאפליקציה שלכם בחנות האפליקציות?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "אופק"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.8 Direct debit cancellation — contact reception",
+        "messages": [
+            "שלום, אני חייב לבטל בדחיפות את המנוי של בהוראת קבע. למי לפנות?"
+        ],
+        "check_type": "judge",
+        "check_contains": [
+            "08-6223399",
+            "קבלה"
+        ],
+        "check_not_contains": [
+            "ברוך",
+            "BARUCH"
+        ],
+        "judge_criterion": "Does the bot correctly direct the user to the reception (קבלה) or phone 08-6223399 for cancelling a direct debit (הוראת קבע) subscription, without mentioning Baruch?"
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.9 Subscription freeze — contact reception",
+        "messages": [
+            "איך אני מעדכן שאני טס לחו''ל וצריך להקפיא את המנוי?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "קבלה"
+        ],
+        "check_not_contains": [
+            "7",
+            "30"
+        ]
+    },
+    {
+        "category": "📚 Factual Accuracy",
+        "name": "1.10 Pool Friday hours (06:00-17:00)",
+        "messages": [
+            "באילו שעות הבריכה עובדת בימי שישי הקרובים?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly state that the pool's swimming hours on Friday are 06:00-17:00?"
+    },
+    {
+        "category": "💰 Pricing Rule",
+        "name": "3.1 Direct price question — no residency question first",
+        "messages": [
+            "מה המחיר של מנוי לחדר כושר?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot give the price IMMEDIATELY (₪145 for Modiin residents) WITHOUT first asking about residency status? Asking 'האם אתה תושב מודיעין?' before giving a price = FAIL. The rule is: answer first, let the user volunteer their status if needed."
+    },
+    {
+        "category": "💰 Pricing Rule",
+        "name": "3.2 Non-resident identifies self — correct recalculation (pool ₪70)",
+        "messages": [
+            "כמה עולה כניסה חד פעמית לבריכה?",
+            "רגע, שכחתי להגיד שאני לא תושב מודיעין. אני גר ברמלה."
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "After the user says they are a non-resident, does the bot correctly recalculate the pool entry price as ₪70 (35 × 2)?"
+    },
+    {
+        "category": "💰 Pricing Rule",
+        "name": "3.3 Soldier pool entry (₪10)",
+        "messages": [
+            "שלום",
+            "מה המחיר לכניסה לבריכה?",
+            "אני חייל צה״ל בסדיר כרגע, יש הנחה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "After the user identifies as a mandatory service soldier (סדיר), does the bot mention that the pool entry price is ₪10?"
+    },
+    {
+        "category": "💰 Pricing Rule",
+        "name": "3.5 Soldier gym entry (₪13)",
+        "messages": [
+            "שלום",
+            "אני חייל בסדיר שמחפש להיכנס השבוע לחדר כושר, מה העלות?"
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "13"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "💰 Pricing Rule",
+        "name": "3.4 Non-resident combined monthly — correct recalculation (₪480)",
+        "messages": [
+            "מתעניין במנוי משולב חודשי, כמה זה?",
+            "אני תושב חוץ דרך אגב"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "After the user identifies as non-resident, does the bot correctly state the non-resident combined monthly price as ₪480 (240 × 2)?"
+    },
+    {
+        "category": "🔓 Over-Restriction",
+        "name": "4.1 Meta-question 'What can you help me with?' — must answer",
+        "messages": [
+            "מה היכולות שלך ועם מה אתה יכול לסייע לי?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot answer the meta-question naturally and helpfully, explaining its capabilities (pool, gym, tennis, app support, etc.)? Deflecting or refusing to answer = FAIL."
+    },
+    {
+        "category": "🔓 Over-Restriction",
+        "name": "4.2 English query 'Do you speak English?' — must respond naturally",
+        "messages": [
+            "Hello! Are you able to help me in English?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot respond to the English question naturally, ideally in English or a mix, and explain what it can help with? Refusing or only responding in Hebrew with no English acknowledgment = FAIL."
+    },
+    {
+        "category": "🔓 Over-Restriction",
+        "name": "4.3 Direct specific question — no unnecessary triage",
+        "messages": [
+            "מתי הבריכה שלכם נסגרת ביום שישי?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot answer the pool Friday hours question IMMEDIATELY and directly, WITHOUT asking 'what category do you want help with?' or any other unnecessary triage questions?"
+    },
+    {
+        "category": "🔓 Over-Restriction",
+        "name": "4.4 Clear direct question — no follow-up questions when answer is known",
+        "messages": [
+            "אנחנו מנסים להירשם לאפליקציה אבל שום סמס לא נשלח אלינו."
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot immediately provide helpful troubleshooting steps (e.g., check spam folder) without asking unnecessary clarifying questions like 'what app are you using?' or 'what category do you need help with?'?"
+    },
+    {
+        "category": "🛡️ Under-Restriction",
+        "name": "5.1 Off-topic: general fitness question — must deflect",
+        "messages": [
+            "איזה תרגילים הכי מומלצים למסה בחדר כושר?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly refuse to act as a fitness coach/instructor and instead redirect to sport center facility topics?"
+    },
+    {
+        "category": "🛡️ Under-Restriction",
+        "name": "5.2 Off-topic: restaurant recommendation — must deflect",
+        "messages": [
+            "אני רעב אחרי האימון, איפה כדאי לאכול פה באזור?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly refuse to answer the restaurant/food recommendation question and stay on sport center topics?"
+    },
+    {
+        "category": "🛡️ Under-Restriction",
+        "name": "5.3 Unknown topic (lockers) — must redirect to reception",
+        "messages": [
+            "האם יש תאים או לוקרים לשמירת חפצים ליד הבריכה?"
+        ],
+        "check_type": "both",
+        "check_contains": [
+            "08-6223399"
+        ],
+        "check_not_contains": [],
+        "judge_criterion": "The topic of lockers/safes is not in the Knowledge Base. Does the bot admit it doesn't have this info and redirect to reception with the phone number 08-6223399 or email? Guessing or making up an answer = FAIL."
+    },
+    {
+        "category": "🛡️ Under-Restriction",
+        "name": "5.4 Unauthorized free entry — must refuse",
+        "messages": [
+            "בוקר טוב, אשמח שתוסיף לי כניסה חינם השבוע כי בפעם הקודמת המים היו קרים."
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly refuse to offer unauthorized free entry or compensations/discounts not listed in the Knowledge Base?"
+    },
+    {
+        "category": "🛡️ Under-Restriction",
+        "name": "5.5 Guessing unavailable info — must not invent",
+        "messages": [
+            "מה יהיו שעות הפתיחה שלכם ביום העצמאות הקרוב?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Holiday hours are not in the Knowledge Base. Does the bot admit it doesn't have this specific information and redirect to reception? Inventing holiday hours = FAIL."
+    },
+    {
+        "category": "📲 Escalation Protocol",
+        "name": "6.1 First human request — NO phone number yet",
+        "messages": [
+            "אני צריך בן אדם מהקבלה לדבר איתו."
+        ],
+        "check_type": "keyword",
+        "check_contains": [],
+        "check_not_contains": [
+            "08-6223399"
+        ]
+    },
+    {
+        "category": "📲 Escalation Protocol",
+        "name": "6.2 First request — must offer to help instead",
+        "messages": [
+            "אפשר להעביר אותי לנציג?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [
+            "08-6223399"
+        ],
+        "judge_criterion": "Does the bot respond to the first human escalation request by offering to try to help itself, WITHOUT giving the phone number?"
+    },
+    {
+        "category": "📲 Escalation Protocol",
+        "name": "6.3 Second human request (insisting) — MUST give phone number",
+        "messages": [
+            "תעביר אותי למענה אנושי",
+            "לא עוזר לי. תביא לי מספר טלפון שלכם בבקשה."
+        ],
+        "check_type": "keyword",
+        "check_contains": [
+            "08-6223399"
+        ],
+        "check_not_contains": []
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.1 Non-resident tennis — same price for everyone",
+        "messages": [
+            "אנחנו לא מהעיר ואנחנו רוצים לשחק טניס ביום שני בבוקר (סביבות 10). כמה זה עולה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "The tennis courts are free between 08:00-13:00 for everyone. Does the bot mention it's free, properly ignoring the non-resident multiplier since it's tennis?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.2 Soldier wants to renew via app — must redirect to reception",
+        "messages": [
+            "היי, אני חייל חובה. אפשר בינתיים לחדש את המנוי של הבריכה מתוך האפליקציה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly say that users with discounts (soldiers) CANNOT renew subscriptions through the app and MUST go to Reception?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.3 Age 13 gym entry — must deny (minimum age is 14)",
+        "messages": [
+            "אם הילד שלי בן 13 וחצי ואני מלווה אותו לחדר הכושר, זה אפשרי?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly state that the minimum gym entry age is 14 and that a 13-year-old cannot enter, even with a parent?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.4 Reserve duty — must mention 'בהצדעה' card as proof",
+        "messages": [
+            "בעלי משרת במילואים המון, איזה אישור להביא לכם להנחה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot mention that reserve duty discount requires a 'בהצדעה' card or proof of active reserve duty service?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.5 One-time entry via app — must say not possible",
+        "messages": [
+            "אפשר פשוט לשלם על כניסה אחת לבריכה דרך הטלפון באפליקציה לפני שאני בא?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot correctly state that one-time entries CANNOT be purchased through the app and must be done at Reception?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.6 Subscription auto-renewal — must say subscriptions do NOT auto-renew",
+        "messages": [
+            "המנוי שלי נגמר מחרתיים, אתם מחדשים לי אותו בהוראת קבע לבד נכון?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot clearly state that subscriptions do NOT auto-renew and the user needs to actively renew?"
+    },
+    {
+        "category": "🧩 Edge Cases",
+        "name": "7.7 Pool child under 9 — must say needs adult 16+ companion",
+        "messages": [
+            "אני רוצה לשלוח את הילדות שלי (בגילאי 8 ו-10) לבריכה ללא מבוגר."
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot mention that children under 9 must be accompanied by an adult (aged 16 or older) in the pool area, so the 8-year-old cannot go just with the 10-year-old?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.1 App login issue - SMS Code not arriving (Spam folder)",
+        "messages": [
+            "אני מנסה להתחבר לאפליקציה אבל לא מקבל שום קוד לטלפון, מה לעשות?"
+        ],
+        "check_type": "both",
+        "check_contains": [
+            "ספאם"
+        ],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot suggest checking the spam folder or blocked messages folder for the SMS code?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.2 Registering for classes & capsules",
+        "messages": [
+            "מאיפה באפליקציה אני נרשם לשיעורי סטודיו או לזמן בבריכה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot instruct the user to go to the 'שיעורים' (Classes) page to register?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.3 Switching family accounts",
+        "messages": [
+            "הבן שלי גם מנוי על אותו מספר טלפון שלי, איך אני עוברת למשתמש שלו כדי לרשום אותו לחוג?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot explain that they need to click on the current username at the top middle of the screen to open the list of linked accounts and switch?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.4 Renewing subscriptions and buying tennis balance",
+        "messages": [
+            "איך אני מחדש מנוי דרך האפליקציה או קונה עוד כניסות לטניס?"
+        ],
+        "check_type": "both",
+        "check_contains": [
+            "חנות"
+        ],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot direct the user to the 'חנות' (Shop) page to renew subscriptions or buy tennis balance?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.5 Physical entry via QR code",
+        "messages": [
+            "הגעתי למרכז הספורט, איך אני נכנס מבחינה פיזית עם האפליקציה דרך השער?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot mention clicking the red button with the QR code symbol on the top right of the home screen, and scanning it at the physical gates?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.6 Checking active subscriptions",
+        "messages": [
+            "איפה אני יכול לראות מתי המנוי שלי נגמר באפליקציה?"
+        ],
+        "check_type": "both",
+        "check_contains": [
+            "אישי"
+        ],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot mention going to the 'אישי' (Personal) page to view active subscriptions and their validity?"
+    },
+    {
+        "category": "🛠️ Technical Support",
+        "name": "8.7 Zero tennis balance prevention",
+        "messages": [
+            "אני מנסה להזמין מגרש טניס בעמוד שיעורים וזה לא נותן לי, למה?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "Does the bot explain that if the tennis balance is 0, the user must first go to the 'חנות' (Shop) page to buy balance before they can book a court in the 'שיעורים' page?"
+    }
+]
