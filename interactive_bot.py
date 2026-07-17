@@ -10,12 +10,11 @@ import drive_sync
 
 
 def main():
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        print("Error: No API key found. Set GEMINI_API_KEY in your .env file.")
+    try:
+        bot_core.configure_providers()
+    except RuntimeError as e:
+        print(f"Error: {e}")
         sys.exit(1)
-
-    bot_core.configure_gemini(api_key)
 
     print("Loading bot files...")
 
@@ -33,7 +32,7 @@ def main():
     chat = model.start_chat()
 
     print("=" * 60)
-    print("WhatsApp Sport Center Bot - Interactive Mode")
+    print("Sport Center Staff Assistant - Interactive Mode")
     print("Type 'quit' or 'יציאה' to exit.")
     print("=" * 60)
 
@@ -46,10 +45,16 @@ def main():
             if not user_input.strip():
                 continue
             response = chat.send_message(user_input)
-            print(f"\nBot: {response.text.strip()}")
+            parsed = bot_core.parse_reply(response.text)
+            print(f"\nBot: {parsed.reply}")
+            if not parsed.resolved:
+                flag = "COMPLAINT" if parsed.is_complaint else "info gap"
+                print(f"      [unresolved - {flag} - category: {parsed.category}]")
         except KeyboardInterrupt:
             print("\n\nלהתראות!")
             break
+        except ValueError as e:
+            print(f"\nParse error: {e}")
         except Exception as e:
             print(f"\nAPI Error: {e}")
 

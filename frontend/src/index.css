@@ -1,0 +1,37 @@
+@import url("https://fonts.googleapis.com/css2?family=Assistant:wght@400;500;600;700&display=swap");
+@import "tailwindcss";
+
+:root {
+  --brand: #3e87b7;
+  --brand-dark: #2f6a91;
+  --ink: #033555;
+  --bg: #ffffff;
+  --surface: #f4f8fb;
+  --border: #dde6ed;
+  --bubble-bot: #f4f8fb;
+  --bubble-user: #3e87b7;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: #5ea4d6;
+    --brand-dark: #3e87b7;
+    --ink: #e7eef4;
+    --bg: #0c1720;
+    --surface: #13232f;
+    --border: #1f3441;
+    --bubble-bot: #13232f;
+    --bubble-user: #2f6a91;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: "Assistant", system-ui, sans-serif;
+}
+
+#root {
+  min-height: 100svh;
+}

@@ -6,11 +6,65 @@ Used by both telegram_bot.py and interactive_bot.py so they never drift apart ag
 """
 
 import os
+from typing import Literal
+
 # pyrefly: ignore [missing-import]
-import google.generativeai as genai
+from google import genai
+# pyrefly: ignore [missing-import]
+from google.genai import types
+from pydantic import BaseModel
+
+import llm_providers
 
 KNOWLEDGE_BASE_FOLDER = "knowledge_base"
 MODEL_NAME = "gemini-2.5-flash-lite"
+
+_client = None
+_providers = None
+
+CATEGORIES = ["מחירים", "מנוי", "בריכה", "חדר_כושר", "טניס", "אפליקציה", "אחר"]
+
+OUTPUT_FORMAT_INSTRUCTIONS = f"""
+# OUTPUT FORMAT (CRITICAL — every reply must be a JSON object matching this shape)
+You must always return a JSON object with exactly these fields:
+- "reply": your natural-language answer to show the staff member, following every rule above.
+- "resolved": true if "reply" fully answers the question using the Knowledge Base; false if it doesn't (e.g. the topic isn't covered, or a clarifying question was asked instead of an answer).
+- "is_complaint": only meaningful when resolved is false. true if the staff member is describing an actual customer complaint or an issue that needs resolving (a customer is unhappy, wants compensation, is reporting something that went wrong). false if it's simply a routine question the Knowledge Base doesn't cover (e.g. a fact that's missing, a schedule question with no monthly file loaded) — routine gaps are NOT complaints.
+- "category": your best-guess single category for this exchange, one of: {", ".join(CATEGORIES)}. Always fill this in, even when resolved is true.
+- "complaint_summary": only when is_complaint is true — a short, neutral 1-2 sentence summary of the customer's issue, in Hebrew, suitable for a complaints log. Leave it an empty string in every other case.
+- "customer_name", "customer_id", "customer_phone": customer-detail intake fields for the פניות ציבור log (see COMPLAINT INTAKE section). Fill each with what is known from the conversation so far; empty string when unknown or when is_complaint is false. customer_id is the member number or ת.ז if mentioned. Do NOT collect a staff-member name — the log always records the author as the bot.
+- "log_category": only meaningful when is_complaint is true — exactly one of חד"כ, בריכה, אחר per the COMPLAINT INTAKE section. Empty string otherwise.
+- "complaint_ready": only meaningful when is_complaint is true — false while you are still asking the staff member for essential intake details (customer name/phone), true once they're captured or the staff member declines to add them. When is_complaint is false, always true.
+
+Do not guess resolved=true just to avoid marking something unresolved, and do not mark something a complaint just because it's unresolved — an "I don't have that information" gap is not automatically a complaint. When in doubt about is_complaint, prefer false (routine gap) unless the message clearly describes dissatisfaction or an issue needing resolution.
+"""
+
+
+class BotReply(BaseModel):
+    """Structured shape every reply must follow — see the OUTPUT FORMAT
+    section appended to the system prompt in build_model()."""
+
+    reply: str
+    resolved: bool
+    is_complaint: bool
+    category: Literal[tuple(CATEGORIES)]
+    complaint_summary: str
+    # פניות ציבור intake fields — defaults keep older/weaker models that omit
+    # them from failing validation (omission = "log immediately", the old behavior).
+    customer_name: str = ""
+    customer_id: str = ""
+    customer_phone: str = ""
+    log_category: str = ""
+    complaint_ready: bool = True
+
+
+def parse_reply(response_text):
+    """Parses a model response into a BotReply. Raises ValueError on malformed JSON
+    so callers can decide how to degrade (e.g. show the raw text) rather than crash."""
+    try:
+        return BotReply.model_validate_json(response_text)
+    except Exception as e:
+        raise ValueError(f"Model did not return valid structured JSON: {e}") from e
 
 
 def load_file(path):
@@ -33,7 +87,49 @@ def load_knowledge_base_folder():
 
 
 def configure_gemini(api_key):
-    genai.configure(api_key=api_key)
+    global _client
+    _client = genai.Client(api_key=api_key)
+
+
+def configure_providers():
+    """Sets up the multi-provider fallback chain (Groq -> Cerebras -> Gemini, or
+    PROVIDER_FALLBACK_ORDER from .env) used for the actual chat-reply path.
+    Raises RuntimeError if no provider key is set."""
+    global _providers
+    _providers = llm_providers.configure()
+
+
+def get_client():
+    """Exposes the configured Gemini client for callers that need a raw (non-chat)
+    Gemini call directly."""
+    return _client
+
+
+def judge_json(prompt):
+    """Single-turn JSON completion over the provider fallback chain, for the
+    test harness's QA judge — resilient to any one provider's quota."""
+    if _providers is None:
+        raise RuntimeError("No LLM providers configured — call configure_providers() first.")
+    return llm_providers.one_shot_json(_providers, prompt)
+
+
+DEFAULT_TIMEOUT_MS = 30000
+
+
+class BotModel:
+    """Wraps the provider fallback chain + system instruction behind the same
+    .start_chat() interface the old single-provider Gemini model had, so
+    callers didn't need to change when the fallback chain was added.
+    """
+
+    def __init__(self, providers, system_instruction):
+        self._providers = providers
+        self._system_instruction = system_instruction
+
+    def start_chat(self):
+        return llm_providers.FallbackChatSession(
+            self._providers, self._system_instruction, BotReply, parse_reply
+        )
 
 
 def build_model():
@@ -70,9 +166,10 @@ def build_model():
         full_knowledge += "\n\n".join(injected_sections) + "\n\n"
     full_knowledge += kb_content
 
-    full_system_instruction = f"{system_prompt}\n\nKNOWLEDGE BASE:\n{full_knowledge}"
-
-    return genai.GenerativeModel(
-        model_name=MODEL_NAME,
-        system_instruction=full_system_instruction,
+    full_system_instruction = (
+        f"{system_prompt}\n\nKNOWLEDGE BASE:\n{full_knowledge}\n\n{OUTPUT_FORMAT_INSTRUCTIONS}"
     )
+
+    if _providers is None:
+        raise RuntimeError("No LLM providers configured — call configure_providers() first.")
+    return BotModel(_providers, full_system_instruction)

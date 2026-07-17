@@ -18,6 +18,7 @@ from telegram.ext import (
 
 import bot_core
 import drive_sync
+import sheets_write
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
@@ -33,12 +34,12 @@ sessions = {}
 def initialize_gemini():
     """Startup-only: configures the API key and builds the first model. Exits on failure."""
     global model
-    api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
-        print("Error: No API key found. Set GEMINI_API_KEY in your .env file.")
+    try:
+        bot_core.configure_providers()
+    except RuntimeError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
-    bot_core.configure_gemini(api_key)
     print("Loading bot files...")
 
     try:
@@ -47,7 +48,7 @@ def initialize_gemini():
         print(f"Error building model on startup: {e}")
         sys.exit(1)
 
-    print("Gemini Model initialized successfully.")
+    print("Model initialized successfully.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -84,12 +85,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         await context.bot.send_chat_action(chat_id=chat_id, action="typing")
-        response = chat.send_message(user_text, request_options={"timeout": 30})
-        response_text = response.text.strip()
-        await update.message.reply_text(response_text)
+        response = chat.send_message(user_text)
+        parsed = bot_core.parse_reply(response.text)
+        await update.message.reply_text(parsed.reply)
+    except ValueError as e:
+        logger.error(f"Malformed structured reply for chat_id {chat_id}: {e}")
+        await update.message.reply_text("מצטער, אירעה שגיאה בעיבוד התשובה. אנא נסה שוב.")
+        return
     except Exception as e:
         logger.error(f"Error calling Gemini API for chat_id {chat_id}: {e}")
         await update.message.reply_text("מצטער, אירעה שגיאה בחיבור לשרת. אנא נסה שוב בעוד מספר רגעים.")
+        return
+
+    if not parsed.resolved and parsed.is_complaint and parsed.complaint_ready:
+        ok, detail = sheets_write.log_complaint(
+            category=parsed.category,
+            summary=parsed.complaint_summary,
+            raw_input=user_text,
+            bot_reply=parsed.reply,
+            customer_name=parsed.customer_name,
+            customer_id=parsed.customer_id,
+            customer_phone=parsed.customer_phone,
+            log_category=parsed.log_category,
+        )
+        logger.info(f"Complaint logged for chat_id {chat_id}: ok={ok} ({detail})")
 
 
 async def check_for_knowledge_updates(context: ContextTypes.DEFAULT_TYPE):

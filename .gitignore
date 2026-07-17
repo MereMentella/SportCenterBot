@@ -3,6 +3,12 @@
 service_account.json
 sync_state.json
 
+# Local fallback for complaint rows when the Sheets write fails — may contain customer info
+complaints_fallback.jsonl
+
+# Machine-local Claude Code permissions (keep launch.json shared)
+.claude/settings.local.json
+
 # macOS
 .DS_Store
 
