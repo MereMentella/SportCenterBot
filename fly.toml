@@ -1,0 +1,18 @@
+# fly.toml app configuration file generated for sportcenterbot-rulebot on 2026-07-20T16:33:48+03:00
+#
+# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+#
+
+app = 'sportcenterbot-rulebot'
+primary_region = 'fra'
+
+[build]
+
+# rule_bot.py polls Telegram — it's not an HTTP server, so no [http_service]
+# block. Without one Fly just keeps the machine running continuously instead
+# of stopping it for lack of inbound requests.
+
+[[vm]]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1

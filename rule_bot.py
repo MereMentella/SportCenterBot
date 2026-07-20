@@ -68,7 +68,12 @@ SYNONYMS = {
     "מנוי": "מנויים",
     "מנויים": "מנויים",
     "כרטיסיה": "מנויים",
-    "משולב": "מנויים",
+    # Combined membership now lives as a section inside both בריכה and חדר כושר
+    # (no standalone topic). "משולב" points at a word only that section's
+    # header carries, so a combined-membership question lands on it rather than
+    # tying between the two plain price lists.
+    "משולב": "משולב",
+    "משולבים": "משולב",
     "ביטול": "ביטולים",
     "לבטל": "ביטולים",
     "מבטלים": "ביטולים",
@@ -273,6 +278,39 @@ def _variants(word):
     return out
 
 
+def _levenshtein(a, b):
+    if a == b:
+        return 0
+    if abs(len(a) - len(b)) > 1:
+        return 2  # only ever asked "is it ≤1?"; short-circuit anything wider
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def _resolve_target(word):
+    """Maps one user word to a topic target: an exact SYNONYMS hit on the word
+    or a prefix-stripped variant (penalty 0), else a typo-tolerant match — a
+    synonym key one edit away (בריחה→בריכה, penalty 1). Returns (target,
+    penalty) or (None, 0). The 4-char floor keeps short words from fuzzing
+    into unrelated topics."""
+    for variant in _variants(word):
+        target = SYNONYMS.get(variant)
+        if target:
+            return target, 0
+    for variant in _variants(word):
+        if len(variant) < 4:
+            continue
+        for key, target in SYNONYMS.items():
+            if len(key) >= 4 and _levenshtein(variant, key) <= 1:
+                return target, 1
+    return None, 0
+
+
 def match_section(user_text):
     """Returns (topic_i, section_j) of the single best-matching section, or
     None if there's no hit or the top two *topics* tie (ambiguous). Ties
@@ -282,6 +320,8 @@ def match_section(user_text):
     if not words:
         return None
 
+    resolved = {word: _resolve_target(word) for word in set(words)}
+
     scores = {}
     for ti, topic in enumerate(topics):
         # Parenthetical clarifiers (e.g. "(בריכה + חדר כושר)") shouldn't let a
@@ -290,20 +330,13 @@ def match_section(user_text):
         for si, section in enumerate(topic["sections"]):
             score = 0
             for word in words:
-                matched = False
-                for variant in _variants(word):
-                    target = SYNONYMS.get(variant)
-                    if not target:
-                        continue
+                target, penalty = resolved[word]
+                if target:
                     nt = normalize(target).strip()
                     if nt and nt in title_core:
-                        score += 6 if target in INTENT_TARGETS else 4
-                        matched = True
+                        score += (6 if target in INTENT_TARGETS else 4) - penalty
                     elif nt and nt in normalize(section["header"]):
-                        score += 5 if target in INTENT_TARGETS else 3
-                        matched = True
-                    if matched:
-                        break
+                        score += (5 if target in INTENT_TARGETS else 3) - penalty
                 if any(v in section["tokens"] for v in _variants(word)):
                     score += 1
                 if word in PRICE_WORDS and "מחיר" in normalize(section["header"]):
@@ -314,35 +347,54 @@ def match_section(user_text):
     if not scores:
         return None
 
+    def best_section(ti):
+        best_si, best_score = None, -1
+        for si in range(len(topics[ti]["sections"])):
+            score = scores.get((ti, si), -1)
+            if score > best_score:
+                best_score = score
+                best_si = si
+        return best_si
+
     topic_best = {}
     for (ti, si), score in scores.items():
         if score > topic_best.get(ti, -1):
             topic_best[ti] = score
     ranked_topics = sorted(topic_best.items(), key=lambda kv: kv[1], reverse=True)
     if len(ranked_topics) > 1 and ranked_topics[0][1] == ranked_topics[1][1]:
-        return None
+        # A tie between topics is normally ambiguous → fallback. Exception: the
+        # same duplicated section lives in two topics (the combined-membership
+        # block sits in both בריכה and חדר כושר), so if both tied topics' best
+        # section shares the same header, it's not really ambiguous — answer
+        # from the first.
+        t0, t1 = ranked_topics[0][0], ranked_topics[1][0]
+        h0 = topics[t0]["sections"][best_section(t0)]["header"]
+        h1 = topics[t1]["sections"][best_section(t1)]["header"]
+        if h0 != h1:
+            return None
     winning_topic = ranked_topics[0][0]
-
-    best_si, best_score = None, -1
-    for si in range(len(topics[winning_topic]["sections"])):
-        score = scores.get((winning_topic, si), -1)
-        if score > best_score:
-            best_score = score
-            best_si = si
-    return (winning_topic, best_si)
+    return (winning_topic, best_section(winning_topic))
 
 
 def section_text(topic_i, section_j):
     """Renders one section as Markdown. KB bullets use a literal '*', which
     Telegram's Markdown parser would treat as an (often unmatched) bold
-    marker, so they're swapped for a plain bullet character first."""
+    marker, so they're swapped for a plain bullet character first.
+
+    Single-section topics (e.g. פרטי קשר, מתקנים כלליים) have no meaningful
+    header/title distinction — the lone section header just echoes the topic
+    title — so they render under the title alone rather than "title — title"."""
     topic = topics[topic_i]
     section = topic["sections"][section_j]
     body = "\n".join(
         "• " + line[1:].lstrip() if line.startswith("*") else line
         for line in section["body"].split("\n")
     )
-    return f"*{topic['title']} — {section['header']}*\n\n{body}"
+    if len(topic["sections"]) == 1:
+        heading = topic["title"]
+    else:
+        heading = f"{topic['title']} — {section['header']}"
+    return f"*{heading}*\n\n{body}"
 
 
 MENU_TEXT = "במה אפשר לעזור? בחרו נושא:"
@@ -409,6 +461,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     topic_i = find_topic_by_title(user_text)
     if topic_i is not None:
+        # A single-section topic (פרטי קשר, מתקנים כלליים) has nothing to pick
+        # between — show its content straight away instead of a one-button
+        # "second menu", and drop back to the top level.
+        if len(topics[topic_i]["sections"]) == 1:
+            sessions[chat_id] = None
+            await send_typed(context, chat_id, section_text(topic_i, 0), topic_keyboard())
+            return
         sessions[chat_id] = topic_i
         await send_typed(
             context,
@@ -421,8 +480,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     match = match_section(user_text)
     if match:
         topic_i, section_j = match
-        sessions[chat_id] = topic_i
-        await send_typed(context, chat_id, section_text(topic_i, section_j), section_keyboard(topic_i))
+        if len(topics[topic_i]["sections"]) == 1:
+            sessions[chat_id] = None
+            await send_typed(context, chat_id, section_text(topic_i, 0), topic_keyboard())
+        else:
+            sessions[chat_id] = topic_i
+            await send_typed(context, chat_id, section_text(topic_i, section_j), section_keyboard(topic_i))
     else:
         sessions[chat_id] = None
         await send_typed(context, chat_id, FALLBACK_TEXT, topic_keyboard())

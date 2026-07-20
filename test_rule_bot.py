@@ -88,6 +88,20 @@ async def main():
     for topic in rule_bot.topics:
         title = topic["title"]
         reply = await send(ctx, chat_id, title)
+
+        # Single-section topics (פרטי קשר, מתקנים כלליים) skip the second menu
+        # and show their content straight away, under the title alone.
+        if len(topic["sections"]) == 1:
+            check(
+                reply["text"].startswith(f"*{title}*"),
+                f"single-section topic '{title}' shows its content directly (no second menu)",
+            )
+            check(
+                len(reply["text"]) < MAX_ANSWER_CHARS,
+                f"single-section topic '{title}' is short ({len(reply['text'])} chars)",
+            )
+            continue
+
         check(title in reply["text"], f"tapping topic '{title}' opens its section menu")
 
         for section in topic["sections"]:
@@ -114,13 +128,18 @@ async def main():
     # Free-text fuzzy matching: (query, expected substring in reply, or None for fallback)
     fuzzy_cases = [
         ("מתי הבריכה פתוחה", "בריכה"),
-        ("כמה עולה מנוי משולב", "מנויים משולבים"),
+        ("כמה עולה מנוי משולב", "מנוי משולב"),
         ("לא מגיע לי קוד באפליקציה", "תמיכה"),
-        ("איך מבטלים מנוי", "ביטולים"),
         ("שעות חדר כושר", "חדר כושר"),
         ("כמה עולה מגרש טניס", "מחיר"),
         ("יש לוקרים?", "לוקרים"),
         ("מה הטלפון של הקבלה", "פרטי קשר"),
+        # Typo tolerance: one edit away from a real topic keyword still routes.
+        ("בריחה", "בריכה"),
+        ("מגרש טניט", "טניס"),
+        # Cancellations/freezes were removed from the bot — those now fall back
+        # to reception rather than answering.
+        ("איך מבטלים מנוי", None),
         ("מה מזג האוויר מחר", None),
         ("שלום", None),
     ]
@@ -136,7 +155,7 @@ async def main():
     # next section tap resolves without re-tapping the topic button.
     rule_bot.sessions.clear()
     await send(ctx, chat_id, "מתי הבריכה פתוחה")
-    pool_topic = next(t for t in rule_bot.topics if t["title"] == "בריכה")
+    pool_topic = next(t for t in rule_bot.topics if t["title"].startswith("בריכה"))
     other_header = pool_topic["sections"][2]["header"]
     reply = await send(ctx, chat_id, other_header)
     check(

@@ -1,0 +1,10 @@
+.env
+service_account.json
+sync_state.json
+complaints_fallback.jsonl
+.git
+.claude
+__pycache__
+*.pyc
+.DS_Store
+frontend
