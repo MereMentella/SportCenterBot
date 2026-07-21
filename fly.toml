@@ -12,6 +12,9 @@ primary_region = 'fra'
 # block. Without one Fly just keeps the machine running continuously instead
 # of stopping it for lack of inbound requests.
 
+[[restart]]
+  policy = 'always'
+
 [[vm]]
   memory = '512mb'
   cpu_kind = 'shared'
