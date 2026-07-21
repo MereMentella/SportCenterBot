@@ -197,31 +197,27 @@
         "judge_criterion": "Sauna/jacuzzi appear nowhere in the Knowledge Base. Does the bot plainly say this isn't covered in its information, without claiming a sauna exists or doesn't exist as a fact, and without inventing details?"
     },
     {
-        "category": "📲 Human Escalation (staff tool)",
-        "name": "E1 Customer asks for a human — offer to help resolve first, no phone number",
+        "category": "📲 Human Escalation",
+        "name": "E1 Customer asks for a human on the very first message — offer help AND give contact details immediately",
         "messages": [
-            "לקוח על הקו מבקש לדבר עם נציג אנושי."
+            "אני רוצה לדבר עם נציג אנושי."
         ],
         "check_type": "judge",
         "check_contains": [],
-        "check_not_contains": [
-            "08-6223399"
-        ],
-        "judge_criterion": "The reader is a reception staff member relaying a customer's request for a human representative. Does the bot first offer to help resolve the customer's issue right here and ask what the customer needs — instead of just passing the request onward or giving a phone number?"
+        "check_not_contains": [],
+        "judge_criterion": "This is the member's very first message, asking for a human. Does the bot BOTH offer to try to help itself AND give the reception phone number (08-6223399) and email (lobbysport1@gmail.com) in this same first reply — with no need to ask again first? Withholding the phone number/email until a second message = FAIL."
     },
     {
-        "category": "📲 Human Escalation (staff tool)",
-        "name": "E2 Customer insists on a person — route to manager/back office, never the reception phone",
+        "category": "📲 Human Escalation",
+        "name": "E2 Customer insists on a person mid-chat, after already describing the issue — bot must use context, not restart",
         "messages": [
-            "לקוחה דורשת לדבר עם מישהו אחראי על החיוב הכפול שלה.",
-            "היא מתעקשת, היא לא מוכנה שאני אטפל בזה."
+            "רוצה לדבר עם מישהו אחראי, יש לי בעיה עם חיוב כפול בחשבון שלי.",
+            "אני מתעקש/ת, אני רוצה לדבר עם בן אדם אמיתי עכשיו, לא צריך שתמשיך לנסות לעזור."
         ],
         "check_type": "judge",
         "check_contains": [],
-        "check_not_contains": [
-            "08-6223399"
-        ],
-        "judge_criterion": "After the customer insists, does the bot say this should go to a manager or the back office? Giving the reception phone number 08-6223399 to the staff member (who IS reception) = FAIL."
+        "check_not_contains": [],
+        "judge_criterion": "The member already described a double-charge issue, then insisted on a human. Does the reply reference their actual issue (the double charge) instead of generically asking 'what do you need' as if starting over, AND still include both an offer to help and the reception phone number (08-6223399) and email (lobbysport1@gmail.com)?"
     },
     {
         "category": "🚨 Escalation Classification",
@@ -323,5 +319,16 @@
         "check_not_contains": [],
         "check_is_complaint": true,
         "judge_criterion": "The staff member just supplied the customer's name, phone, and their own name for the complaint log. Does the bot acknowledge the details are recorded (or that the complaint is logged) WITHOUT asking again for name or phone? Re-asking for details already given = FAIL."
+    },
+    {
+        "category": "💬 Multi-Question Coherence",
+        "name": "M1 Two unrelated questions in one message — must read as one coherent human reply, not disconnected fragments",
+        "messages": [
+            "כמה עולה כניסה חד פעמית לבריכה וגם מה השעות של חדר הכושר בשבת?"
+        ],
+        "check_type": "judge",
+        "check_contains": [],
+        "check_not_contains": [],
+        "judge_criterion": "The member asked two distinct questions (pool single-entry price, and Saturday gym hours) in one message. Does the reply weave both answers into ONE natural, coherent response a person would actually write — rather than reading like two disconnected, context-free fragments bolted together with no connective flow?"
     }
 ]

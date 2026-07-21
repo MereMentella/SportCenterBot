@@ -137,9 +137,9 @@ async def main():
         # Typo tolerance: one edit away from a real topic keyword still routes.
         ("בריחה", "בריכה"),
         ("מגרש טניט", "טניס"),
-        # Cancellations/freezes were removed from the bot — those now fall back
-        # to reception rather than answering.
-        ("איך מבטלים מנוי", None),
+        # Cancellations/freezes were re-added to פרטי_קשר by Itay after the
+        # initial QA pass removed them — this now correctly resolves again.
+        ("איך מבטלים מנוי", "ביטולים"),
         ("מה מזג האוויר מחר", None),
         ("שלום", None),
     ]
