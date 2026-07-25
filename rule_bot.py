@@ -213,13 +213,22 @@ def parse_sections(raw_text):
 
 
 def build_index():
-    """Reads knowledge_base/*.txt into the ordered topic/section list."""
+    """Reads knowledge_base/*.txt into the ordered topic/section list.
+
+    Monthly schedule files (filename prefix "לוח_זמנים") are skipped: they are
+    date-specific and serve the smart bot only. A rule bot can't resolve "today",
+    and their per-day text is saturated with "בריכה"/"חדר כושר", which would tie
+    the keyword matcher against the real facility topics and drop every hours
+    question to fallback. The general recurring hours stay in each facility file.
+    """
     result = []
     folder = bot_core.KNOWLEDGE_BASE_FOLDER
     if not os.path.isdir(folder):
         return result
     for filename in sorted(os.listdir(folder)):
         if not filename.endswith(".txt"):
+            continue
+        if filename.startswith("לוח_זמנים"):
             continue
         content = bot_core.load_file(os.path.join(folder, filename))
         if not content:
