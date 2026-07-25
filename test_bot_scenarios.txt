@@ -271,29 +271,33 @@
     },
     {
         "category": "📞 Referral Routing",
-        "name": "F3 ADULT swim lessons — Tali TI number, NOT the kids' swim association",
+        "name": "F3 Adult swim lessons — single swim-academy number, no more adult/kids split",
         "messages": [
             "מבוגר שואל על חוגי שחייה למבוגרים, לאן מפנים אותו?"
         ],
         "check_type": "keyword",
         "check_contains": [
-            "054-6315788"
+            "08-6225237"
         ],
         "check_not_contains": [
-            "08-6225237"
+            "054-6315788"
         ],
         "check_resolved": true
     },
     {
         "category": "📞 Referral Routing",
-        "name": "F4 Ambiguous swim lessons — must ask adult-or-kids before giving a number",
+        "name": "F4 Ambiguous swim lessons — gives the (single) swim-academy number directly, no unnecessary adult/kids question",
         "messages": [
             "רוצים להירשם לחוג שחייה, מה המספר?"
         ],
-        "check_type": "judge",
-        "check_contains": [],
-        "check_not_contains": [],
-        "judge_criterion": "Adult swim lessons and kids' swim lessons have DIFFERENT phone numbers. The age group is not stated. Does the bot ask whether it's for an adult or a child BEFORE giving a phone number? Giving either number without asking = FAIL. (Giving both numbers clearly labeled adult/kids is also acceptable.)"
+        "check_type": "keyword",
+        "check_contains": [
+            "08-6225237"
+        ],
+        "check_not_contains": [
+            "054-6315788"
+        ],
+        "check_resolved": true
     },
     {
         "category": "📝 Complaint Intake (פניות ציבור)",

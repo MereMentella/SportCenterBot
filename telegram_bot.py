@@ -29,6 +29,9 @@ SYNC_INTERVAL_SECONDS = 300  # check Drive for changes every 5 minutes
 
 model = None
 sessions = {}
+# chat_id -> {telegram message_id: chat.turn_count() just before that message's turn}
+# lets an edit rewind the session to right before the edited message and regenerate.
+turn_index = {}
 
 
 def initialize_gemini():
@@ -54,6 +57,7 @@ def initialize_gemini():
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     sessions[chat_id] = model.start_chat()
+    turn_index[chat_id] = {}
     welcome_text = (
         "שלום! ברוך הבא לבוט של מרכז הספורט. 🏊‍♂️🎾\n"
         "אני כאן כדי לענות על כל השאלות שלך. כיצד אוכל לעזור לך היום?"
@@ -65,36 +69,36 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     sessions[chat_id] = model.start_chat()
+    turn_index[chat_id] = {}
     reset_text = "השיחה אותחלה מחדש בהצלחה! 🔄 כיצד אוכל לעזור לך כעת?"
     await update.message.reply_text(reset_text)
     logger.info(f"Session reset for chat_id {chat_id}")
 
 
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    chat_id = update.effective_chat.id
-    user_text = update.message.text
-
-    if not user_text:
-        return
-
+async def _process_turn(chat_id, message_id, user_text, message, context):
+    """Sends user_text through the chat session and replies. Records this
+    message's pre-turn index so a later edit can rewind here. Shared by
+    fresh messages and (after rewinding) edited ones."""
     if chat_id not in sessions:
         sessions[chat_id] = model.start_chat()
+        turn_index[chat_id] = {}
         logger.info(f"Session auto-created for chat_id {chat_id}")
 
     chat = sessions[chat_id]
+    turn_index.setdefault(chat_id, {})[message_id] = chat.turn_count()
 
     try:
         await context.bot.send_chat_action(chat_id=chat_id, action="typing")
         response = chat.send_message(user_text)
         parsed = bot_core.parse_reply(response.text)
-        await update.message.reply_text(parsed.reply)
+        await message.reply_text(parsed.reply)
     except ValueError as e:
         logger.error(f"Malformed structured reply for chat_id {chat_id}: {e}")
-        await update.message.reply_text("מצטער, אירעה שגיאה בעיבוד התשובה. אנא נסה שוב.")
+        await message.reply_text("מצטער, אירעה שגיאה בעיבוד התשובה. אנא נסה שוב.")
         return
     except Exception as e:
         logger.error(f"Error calling Gemini API for chat_id {chat_id}: {e}")
-        await update.message.reply_text("מצטער, אירעה שגיאה בחיבור לשרת. אנא נסה שוב בעוד מספר רגעים.")
+        await message.reply_text("מצטער, אירעה שגיאה בחיבור לשרת. אנא נסה שוב בעוד מספר רגעים.")
         return
 
     if not parsed.resolved and parsed.is_complaint and parsed.complaint_ready:
@@ -109,6 +113,31 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             log_category=parsed.log_category,
         )
         logger.info(f"Complaint logged for chat_id {chat_id}: ok={ok} ({detail})")
+
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_text = update.message.text
+    if not user_text:
+        return
+    await _process_turn(
+        update.effective_chat.id, update.message.message_id, user_text, update.message, context
+    )
+
+
+async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id
+    message_id = update.edited_message.message_id
+    user_text = update.edited_message.text
+
+    if not user_text or chat_id not in sessions or message_id not in turn_index.get(chat_id, {}):
+        await update.edited_message.reply_text(
+            "לא הצלחתי לחזור להודעה הזו — אפשר לשלוח הודעה חדשה, או /reset כדי להתחיל שיחה מחדש."
+        )
+        return
+
+    sessions[chat_id].rewind(turn_index[chat_id][message_id])
+    logger.info(f"Rewound session for chat_id {chat_id} to before message {message_id} (edit)")
+    await _process_turn(chat_id, message_id, user_text, update.edited_message, context)
 
 
 async def check_for_knowledge_updates(context: ContextTypes.DEFAULT_TYPE):
@@ -134,9 +163,11 @@ async def check_for_knowledge_updates(context: ContextTypes.DEFAULT_TYPE):
     model = new_model
     refreshed = 0
     for chat_id in list(sessions.keys()):
-        sessions[chat_id] = model.start_chat()
+        # Update the system instruction in place — keep the session's
+        # accumulated history so a KB refresh doesn't wipe live conversations.
+        sessions[chat_id].update_system_instruction(model.system_instruction)
         refreshed += 1
-    logger.info(f"Model rebuilt. {refreshed} active session(s) refreshed with new knowledge.")
+    logger.info(f"Model rebuilt. {refreshed} active session(s) updated with new knowledge (history preserved).")
 
 
 def main():
@@ -156,7 +187,15 @@ def main():
 
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("reset", reset))
-    application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.COMMAND & ~filters.UpdateType.EDITED_MESSAGE,
+            handle_message,
+        )
+    )
+    application.add_handler(
+        MessageHandler(filters.TEXT & filters.UpdateType.EDITED_MESSAGE, handle_edited_message)
+    )
 
     application.job_queue.run_repeating(
         check_for_knowledge_updates, interval=SYNC_INTERVAL_SECONDS, first=SYNC_INTERVAL_SECONDS

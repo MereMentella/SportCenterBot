@@ -29,14 +29,14 @@ OUTPUT_FORMAT_INSTRUCTIONS = f"""
 You must always return a JSON object with exactly these fields:
 - "reply": your natural-language answer to show the staff member, following every rule above.
 - "resolved": true if "reply" fully answers the question using the Knowledge Base; false if it doesn't (e.g. the topic isn't covered, or a clarifying question was asked instead of an answer).
-- "is_complaint": only meaningful when resolved is false. true if the staff member is describing an actual customer complaint or an issue that needs resolving (a customer is unhappy, wants compensation, is reporting something that went wrong). false if it's simply a routine question the Knowledge Base doesn't cover (e.g. a fact that's missing, a schedule question with no monthly file loaded) — routine gaps are NOT complaints.
+- "is_complaint": only meaningful when resolved is false. true only once the member has shown they want this passed on to the office — expressing real dissatisfaction (annoyed, upset, "this isn't okay"), explicitly asking to file/log a פנייה or complaint, or asking to be escalated/connected to a person about the issue. false while they're still just troubleshooting a problem with you, even if it's currently unresolved and you've pointed them to reception as a fallback — offering the reception number/email is not the same as logging a complaint, and doing so does NOT make is_complaint true by itself. A routine question gap (a fact missing, no schedule file loaded) is also never a complaint.
 - "category": your best-guess single category for this exchange, one of: {", ".join(CATEGORIES)}. Always fill this in, even when resolved is true.
 - "complaint_summary": only when is_complaint is true — a short, neutral 1-2 sentence summary of the customer's issue, in Hebrew, suitable for a complaints log. Leave it an empty string in every other case.
 - "customer_name", "customer_id", "customer_phone": customer-detail intake fields for the פניות ציבור log (see COMPLAINT INTAKE section). Fill each with what is known from the conversation so far; empty string when unknown or when is_complaint is false. customer_id is the member number or ת.ז if mentioned. Do NOT collect a staff-member name — the log always records the author as the bot.
 - "log_category": only meaningful when is_complaint is true — exactly one of חד"כ, בריכה, אחר per the COMPLAINT INTAKE section. Empty string otherwise.
 - "complaint_ready": only meaningful when is_complaint is true — false while you are still asking the staff member for essential intake details (customer name/phone), true once they're captured or the staff member declines to add them. When is_complaint is false, always true.
 
-Do not guess resolved=true just to avoid marking something unresolved, and do not mark something a complaint just because it's unresolved — an "I don't have that information" gap is not automatically a complaint. When in doubt about is_complaint, prefer false (routine gap) unless the message clearly describes dissatisfaction or an issue needing resolution.
+Do not guess resolved=true just to avoid marking something unresolved, and do not mark something a complaint just because it's unresolved — an "I don't have that information" gap is not automatically a complaint, and neither is a still-being-troubleshot technical problem the member hasn't asked you to escalate. When in doubt about is_complaint, prefer false unless the member has actually signaled they want it logged/escalated, not merely that something isn't working.
 """
 
 
@@ -125,6 +125,10 @@ class BotModel:
     def __init__(self, providers, system_instruction):
         self._providers = providers
         self._system_instruction = system_instruction
+
+    @property
+    def system_instruction(self):
+        return self._system_instruction
 
     def start_chat(self):
         return llm_providers.FallbackChatSession(

@@ -109,6 +109,15 @@ def _append_fallback(row):
 BOT_AUTHOR = "בוט"
 
 
+def _format_phone(phone):
+    """Normalizes an Israeli phone number to '050-0000000' for the sheet.
+    Leaves anything that doesn't look like a 10-digit local number as-is."""
+    digits = "".join(c for c in phone if c.isdigit())
+    if len(digits) == 10:
+        return f"{digits[:3]}-{digits[3:]}"
+    return phone
+
+
 def log_complaint(
     category,
     summary,
@@ -139,7 +148,7 @@ def log_complaint(
     row = [
         customer_name,                              # שם הלקוח
         customer_id,                                # מספר לקוח/ ת.ז
-        customer_phone,                             # טלפון הלקוח
+        _format_phone(customer_phone),              # טלפון הלקוח
         datetime.datetime.now().strftime("%d/%m"),  # תאריך הפניה (today, automatic)
         BOT_AUTHOR,                                 # שם הקופאי\המטפל — always the bot
         details,                                    # פירוט הפנייה/ תלונה

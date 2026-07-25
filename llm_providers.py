@@ -3,9 +3,9 @@ llm_providers.py
 
 Multi-provider LLM fallback for the main chat bot, same pattern as triggAIr's
 FallbackLlmClient: try providers in order, any failure (quota, network,
-malformed reply) hands off to the next one silently. Groq and Cerebras are
-free-tier and OpenAI-API-compatible; Gemini stays last since its free quota
-(20 req/day) is precious.
+malformed reply) hands off to the next one silently. Groq is free-tier and
+OpenAI-API-compatible; Gemini stays last since its free quota (20 req/day)
+is precious.
 
 This is only used for the chat-reply path (bot_core.BotModel.start_chat()).
 run_tests.py's QA judge calls Gemini directly and is untouched.
@@ -20,7 +20,7 @@ from google import genai
 from google.genai import types as genai_types
 from openai import OpenAI
 
-DEFAULT_ORDER = ["groq", "cerebras", "gemini"]
+DEFAULT_ORDER = ["groq", "gemini"]
 
 PROVIDER_SPECS = {
     "groq": {
@@ -28,12 +28,6 @@ PROVIDER_SPECS = {
         "kind": "openai",
         "base_url": "https://api.groq.com/openai/v1",
         "model": "llama-3.3-70b-versatile",
-    },
-    "cerebras": {
-        "env_key": "CEREBRAS_API_KEY",
-        "kind": "openai",
-        "base_url": "https://api.cerebras.ai/v1",
-        "model": "gpt-oss-120b",
     },
     "gemini": {
         "env_key": "GEMINI_API_KEY",
@@ -43,18 +37,26 @@ PROVIDER_SPECS = {
 }
 
 
-def _build_client(spec):
-    api_key = os.environ.get(spec["env_key"])
-    if not api_key:
-        return None
+def _build_client(spec, api_key):
     if spec["kind"] == "openai":
         return OpenAI(api_key=api_key, base_url=spec["base_url"])
     return genai.Client(api_key=api_key)
 
 
+def _keys_for(spec):
+    """A provider's env var may hold several comma-separated keys (e.g.
+    multiple free-tier Groq keys) to round-robin across for more effective
+    quota — a 429 on one key falls through to the next before the next
+    provider in the chain."""
+    raw = os.environ.get(spec["env_key"], "")
+    return [k.strip() for k in raw.split(",") if k.strip()]
+
+
 def configure(order=None):
-    """Builds one client per available provider (skips missing keys), in
-    fallback order. Raises RuntimeError if none are configured."""
+    """Builds one client per available provider key (skips missing keys), in
+    fallback order — a provider with multiple comma-separated keys expands
+    into one entry per key, tried consecutively. Raises RuntimeError if none
+    are configured."""
     order = order or [
         p.strip() for p in os.environ.get("PROVIDER_FALLBACK_ORDER", "").split(",") if p.strip()
     ] or DEFAULT_ORDER
@@ -64,9 +66,10 @@ def configure(order=None):
         spec = PROVIDER_SPECS.get(name)
         if not spec:
             continue
-        client = _build_client(spec)
-        if client is not None:
-            providers.append((name, spec, client))
+        keys = _keys_for(spec)
+        for i, api_key in enumerate(keys):
+            label = name if len(keys) == 1 else f"{name}#{i + 1}"
+            providers.append((label, spec, _build_client(spec, api_key)))
 
     if not providers:
         raise RuntimeError(
@@ -159,6 +162,23 @@ class FallbackChatSession:
         self._response_schema = response_schema
         self._parse_reply = parse_reply
         self._messages = []
+
+    def turn_count(self):
+        """Number of completed user/assistant exchanges so far."""
+        return len(self._messages) // 2
+
+    def update_system_instruction(self, system_instruction):
+        """Swap the system instruction (e.g. after a Drive KB refresh rebuilt
+        the model) while keeping the accumulated conversation history — so a
+        KB update never wipes an in-flight conversation's context."""
+        self._system_instruction = system_instruction
+
+    def rewind(self, turn_count):
+        """Drops all turns after the given count, so a later send_message()
+        continues as if those turns never happened — used when a Telegram
+        message gets edited and the conversation needs to forget everything
+        that came after it."""
+        self._messages = self._messages[: turn_count * 2]
 
     def send_message(self, text):
         self._messages.append({"role": "user", "content": text})
