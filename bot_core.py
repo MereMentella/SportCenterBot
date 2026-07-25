@@ -6,6 +6,7 @@ Used by both telegram_bot.py and interactive_bot.py so they never drift apart ag
 """
 
 import os
+import datetime
 from typing import Literal
 
 # pyrefly: ignore [missing-import]
@@ -72,6 +73,26 @@ def load_file(path):
         with open(path, "r", encoding="utf-8") as f:
             return f.read().strip()
     return None
+
+
+# weekday() is Mon=0..Sun=6; the center's week starts on Sunday.
+_HEBREW_WEEKDAYS = {6: "ראשון", 0: "שני", 1: "שלישי", 2: "רביעי", 3: "חמישי", 4: "שישי", 5: "שבת"}
+
+
+def date_context_prefix(user_text, today=None):
+    """Prepends the current date to a member's message so the model can resolve
+    'today'/'tomorrow'/'this Friday' against a loaded monthly schedule. The model
+    has no clock otherwise. Marked as system context so it isn't treated as the
+    member's words, and kept out of the stored user_text (logging + edit-rewind)."""
+    today = today or datetime.date.today()
+    day = _HEBREW_WEEKDAYS[today.weekday()]
+    stamp = f"{today.day:02d}.{today.month:02d}.{today.year}"
+    return (
+        f"[הקשר מערכת — לא הודעה מהלקוח] התאריך היום: יום {day}, {stamp}. "
+        f"כשהלקוח שואל על \"היום\", \"מחר\", \"מחרתיים\", \"השבת\", \"יום שישי הקרוב\" וכד', "
+        f"חשב את היום המבוקש לפי תאריך זה, והעדף לוח זמנים חודשי טעון אם הוא מכסה את התאריך.\n"
+        f"הודעת הלקוח:\n{user_text}"
+    )
 
 
 def load_knowledge_base_folder():

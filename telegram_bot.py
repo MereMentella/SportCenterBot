@@ -89,7 +89,7 @@ async def _process_turn(chat_id, message_id, user_text, message, context):
 
     try:
         await context.bot.send_chat_action(chat_id=chat_id, action="typing")
-        response = chat.send_message(user_text)
+        response = chat.send_message(bot_core.date_context_prefix(user_text))
         parsed = bot_core.parse_reply(response.text)
         await message.reply_text(parsed.reply)
     except ValueError as e:

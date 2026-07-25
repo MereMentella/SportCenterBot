@@ -44,7 +44,7 @@ def main():
                 break
             if not user_input.strip():
                 continue
-            response = chat.send_message(user_input)
+            response = chat.send_message(bot_core.date_context_prefix(user_input))
             parsed = bot_core.parse_reply(response.text)
             print(f"\nBot: {parsed.reply}")
             if not parsed.resolved:
