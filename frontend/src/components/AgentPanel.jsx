@@ -1,11 +1,16 @@
 import { useState } from 'react'
-import { agentScenarios } from '../data/dashboardData'
+import { applyAgentProposal, proposeAgentChange } from '../api'
+
+const TARGET_LABEL = { notice: 'הודעות מיוחדות', kb_price: 'מאגר ידע' }
+const TARGET_SECTION = { notice: 'special', kb_price: 'kb' }
 
 export default function AgentPanel({ open, onToggle, onJumpToSection }) {
-  const [scenarioKey, setScenarioKey] = useState('special_instruction')
-  const [status, setStatus] = useState({}) // scenarioKey -> 'confirmed' | 'cancelled'
-  const scenario = agentScenarios[scenarioKey]
-  const scenarioStatus = status[scenarioKey] ?? null
+  const [history, setHistory] = useState([])
+  const [proposal, setProposal] = useState(null)
+  const [status, setStatus] = useState(null) // null | 'applying' | 'applied' | 'cancelled' | 'error'
+  const [error, setError] = useState(null)
+  const [input, setInput] = useState('')
+  const [thinking, setThinking] = useState(false)
 
   if (!open) {
     return (
@@ -21,6 +26,45 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
         </span>
       </button>
     )
+  }
+
+  async function handleSend() {
+    const message = input.trim()
+    if (!message || thinking) return
+    setInput('')
+    setHistory((h) => [...h, { role: 'staff', text: message }])
+    setProposal(null)
+    setStatus(null)
+    setError(null)
+    setThinking(true)
+    try {
+      const result = await proposeAgentChange(message)
+      if (result.target === 'unsupported') {
+        setHistory((h) => [...h, { role: 'agent', text: result.reason || 'לא הבנתי את הבקשה, אפשר לנסח מחדש?' }])
+      } else {
+        setHistory((h) => [...h, { role: 'agent', text: 'הנה השינוי המוצע:' }])
+        setProposal(result)
+      }
+    } catch (e) {
+      setHistory((h) => [...h, { role: 'agent', text: `שגיאה: ${e.message}` }])
+    } finally {
+      setThinking(false)
+    }
+  }
+
+  async function handleApprove() {
+    setStatus('applying')
+    try {
+      await applyAgentProposal(proposal)
+      setStatus('applied')
+    } catch (e) {
+      setError(e.message)
+      setStatus('error')
+    }
+  }
+
+  function handleCancel() {
+    setStatus('cancelled')
   }
 
   return (
@@ -44,80 +88,81 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
       </div>
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4.5">
-        {/* dev-only scenario switcher, not part of the real design */}
-        <div className="flex gap-1.5 text-[11px]">
-          {Object.keys(agentScenarios).map((key) => (
-            <button
-              key={key}
-              onClick={() => setScenarioKey(key)}
-              className={`rounded-full border px-2 py-1 ${
-                key === scenarioKey
-                  ? 'border-[#21C2F8] bg-[#21C2F8]/10 text-[#033555]'
-                  : 'border-[#DFEBFA] text-[#5b7b8f]'
-              }`}
-            >
-              דוגמה {Object.keys(agentScenarios).indexOf(key) + 1}
-            </button>
-          ))}
-        </div>
-
-        <div className="max-w-[88%] self-end rounded-xl rounded-tl-sm bg-[#DFEBFA] px-3.5 py-2.5 text-[13.5px] leading-relaxed">
-          {scenario.staffMsg}
-        </div>
-        <div className="max-w-[92%] self-start rounded-xl rounded-tr-sm border border-[#DFEBFA] bg-white px-3.5 py-2.5 text-[13.5px] leading-relaxed">
-          {scenario.agentMsg}
-        </div>
-
-        <div className="overflow-hidden rounded-xl border border-[#21C2F8] bg-white">
-          <button
-            onClick={() => onJumpToSection(scenario.target)}
-            className="block w-full bg-[#DFEBFA] px-3.5 py-2 text-right text-[11.5px] font-bold text-[#033555] hover:bg-[#c9e0f6]"
-          >
-            משפיע על: {scenario.targetLabel} ‹
-          </button>
-          <div className="flex flex-col gap-2 p-3.5">
-            <div>
-              <div className="mb-0.5 text-[10.5px] font-bold text-[#3E87B7]">לפני</div>
-              <div className="text-[13px] text-[#5b7b8f]">{scenario.before}</div>
-            </div>
-            <div>
-              <div className="mb-0.5 text-[10.5px] font-bold text-[#3E87B7]">אחרי</div>
-              <div className="text-[13px] font-bold text-[#033555]">{scenario.after}</div>
-            </div>
-
-            {scenarioStatus === null && (
-              <div className="mt-1.5 flex gap-2">
-                <button
-                  onClick={() => setStatus((s) => ({ ...s, [scenarioKey]: 'confirmed' }))}
-                  className="flex-1 rounded-lg bg-[#21C2F8] py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#0fb3ea]"
-                >
-                  אישור ועדכון
-                </button>
-                <button
-                  onClick={() => setStatus((s) => ({ ...s, [scenarioKey]: 'cancelled' }))}
-                  className="flex-1 rounded-lg border border-[#DFEBFA] bg-white py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#F5FAFE]"
-                >
-                  ביטול
-                </button>
-              </div>
-            )}
-            {scenarioStatus === 'confirmed' && (
-              <div className="mt-1 text-[12.5px] font-bold text-[#1f8a44]">✓ העדכון בוצע במאגר</div>
-            )}
-            {scenarioStatus === 'cancelled' && (
-              <div className="mt-1 text-[12.5px] font-bold text-[#8a5b1f]">השינוי בוטל, לא נשמר</div>
-            )}
+        {history.length === 0 && (
+          <div className="text-[12.5px] text-[#8FB7D6]">
+            לדוגמה: "תכתוב הודעה שהבריכה סגורה היום לתחזוקה" או "תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל"
           </div>
-        </div>
+        )}
+        {history.map((m, i) =>
+          m.role === 'staff' ? (
+            <div key={i} className="max-w-[88%] self-end rounded-xl rounded-tl-sm bg-[#DFEBFA] px-3.5 py-2.5 text-[13.5px] leading-relaxed">
+              {m.text}
+            </div>
+          ) : (
+            <div key={i} className="max-w-[92%] self-start rounded-xl rounded-tr-sm border border-[#DFEBFA] bg-white px-3.5 py-2.5 text-[13.5px] leading-relaxed">
+              {m.text}
+            </div>
+          )
+        )}
+        {thinking && <div className="self-start text-[12.5px] text-[#8FB7D6]">חושב...</div>}
+
+        {proposal && (
+          <div className="overflow-hidden rounded-xl border border-[#21C2F8] bg-white">
+            <button
+              onClick={() => onJumpToSection(TARGET_SECTION[proposal.target])}
+              className="block w-full bg-[#DFEBFA] px-3.5 py-2 text-right text-[11.5px] font-bold text-[#033555] hover:bg-[#c9e0f6]"
+            >
+              משפיע על: {TARGET_LABEL[proposal.target]} ‹
+            </button>
+            <div className="flex flex-col gap-2 p-3.5">
+              <div>
+                <div className="mb-0.5 text-[10.5px] font-bold text-[#3E87B7]">לפני</div>
+                <div className="text-[13px] text-[#5b7b8f]">{proposal.before}</div>
+              </div>
+              <div>
+                <div className="mb-0.5 text-[10.5px] font-bold text-[#3E87B7]">אחרי</div>
+                <div className="text-[13px] font-bold text-[#033555]">{proposal.after}</div>
+              </div>
+
+              {status === null && (
+                <div className="mt-1.5 flex gap-2">
+                  <button
+                    onClick={handleApprove}
+                    className="flex-1 rounded-lg bg-[#21C2F8] py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#0fb3ea]"
+                  >
+                    אישור ועדכון
+                  </button>
+                  <button
+                    onClick={handleCancel}
+                    className="flex-1 rounded-lg border border-[#DFEBFA] bg-white py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#F5FAFE]"
+                  >
+                    ביטול
+                  </button>
+                </div>
+              )}
+              {status === 'applying' && <div className="mt-1 text-[12.5px] text-[#3E87B7]">מעדכן...</div>}
+              {status === 'applied' && <div className="mt-1 text-[12.5px] font-bold text-[#1f8a44]">✓ העדכון בוצע במאגר</div>}
+              {status === 'cancelled' && <div className="mt-1 text-[12.5px] font-bold text-[#8a5b1f]">השינוי בוטל, לא נשמר</div>}
+              {status === 'error' && <div className="mt-1 text-[12.5px] font-bold text-[#C6431E]">שגיאה: {error}</div>}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex shrink-0 gap-2 border-t border-[#DFEBFA] p-3.5">
         <input
           type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && handleSend()}
           placeholder="כתבו בקשה, למשל: עדכן שעות בריכה ליום שישי ל-8-17"
           className="h-10 flex-1 rounded-lg border border-[#DFEBFA] bg-white px-3 text-[13px] text-[#033555] outline-none"
         />
-        <button className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#033555] text-white hover:bg-[#0a4a70]">
+        <button
+          onClick={handleSend}
+          disabled={thinking}
+          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#033555] text-white hover:bg-[#0a4a70] disabled:opacity-50"
+        >
           ←
         </button>
       </div>

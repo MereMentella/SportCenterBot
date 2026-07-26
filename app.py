@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import sys
+import time
 import uuid
 
 from dotenv import load_dotenv
@@ -20,10 +21,15 @@ load_dotenv()
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
+import agent
 import bot_core
 import drive_sync
+import kb_render
+import notices_render
+import schedule_render
 import sheets_write
 
 logging.basicConfig(
@@ -56,9 +62,22 @@ def initialize_gemini():
     print("Model initialized successfully.")
 
 
+def rebuild_model():
+    """Rebuilds the model from knowledge_base/*.txt and refreshes every active
+    session onto it. Shared by the Drive-sync loop and the KB-editing API —
+    both change the same files on disk and need the same follow-up."""
+    global model
+    new_model = bot_core.build_model()
+    model = new_model
+    refreshed = 0
+    for session_id in list(sessions.keys()):
+        sessions[session_id] = model.start_chat()
+        refreshed += 1
+    logger.info(f"Model rebuilt. {refreshed} active session(s) refreshed with new knowledge.")
+
+
 async def periodic_knowledge_sync():
     """Background loop: re-syncs Drive and rebuilds the model when it changes."""
-    global model
     while True:
         await asyncio.sleep(SYNC_INTERVAL_SECONDS)
         try:
@@ -72,17 +91,9 @@ async def periodic_knowledge_sync():
 
         logger.info("Knowledge base changed in Drive — rebuilding model...")
         try:
-            new_model = bot_core.build_model()
+            rebuild_model()
         except Exception as e:
             logger.error(f"Rebuild failed after Drive sync, keeping previous model: {e}")
-            continue
-
-        model = new_model
-        refreshed = 0
-        for session_id in list(sessions.keys()):
-            sessions[session_id] = model.start_chat()
-            refreshed += 1
-        logger.info(f"Model rebuilt. {refreshed} active session(s) refreshed with new knowledge.")
 
 
 app = FastAPI(title="Sport Center Staff Assistant")
@@ -103,6 +114,7 @@ async def on_startup():
     except Exception as e:
         print(f"⚠️  Initial Drive sync failed, using local files as-is: {e}")
 
+    notices_render.render_special_instructions()
     initialize_gemini()
     asyncio.create_task(periodic_knowledge_sync())
 
@@ -137,7 +149,7 @@ async def ask(req: AskRequest):
     chat = sessions[session_id]
 
     try:
-        response = chat.send_message(req.message)
+        response = chat.send_message(bot_core.date_context_prefix(req.message))
     except Exception as e:
         logger.error(f"Error calling Gemini API for session {session_id}: {e}")
         raise HTTPException(status_code=502, detail="Error contacting the assistant. Please try again shortly.")
@@ -187,3 +199,194 @@ async def reset(req: AskRequest):
 @app.get("/health")
 async def health():
     return {"status": "ok", "model_loaded": model is not None}
+
+
+class AgentRequest(BaseModel):
+    staff_message: str
+
+
+@app.post("/api/agent")
+async def agent_propose(req: AgentRequest):
+    try:
+        return agent.propose(req.staff_message)
+    except Exception as e:
+        logger.error(f"Agent propose failed: {e}")
+        raise HTTPException(status_code=502, detail="הסוכן לא הצליח לנסח הצעה. נסה שוב.")
+
+
+@app.get("/api/schedule")
+async def get_schedule():
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="No schedule created yet")
+    return schedule
+
+
+@app.put("/api/schedule")
+async def put_schedule(schedule: dict):
+    schedule_render.save_schedule(schedule)
+    # Deliberately NOT written into knowledge_base/ automatically — publishing a
+    # schedule the bot relies on is a distinct, deliberate action (see /publish),
+    # not something that should happen on every keystroke-driven save.
+    return {"status": "ok"}
+
+
+@app.post("/api/schedule/publish")
+async def publish_schedule():
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="No schedule to publish")
+    try:
+        path = schedule_render.render_to_kb(schedule)
+        rebuild_model()
+    except Exception as e:
+        logger.error(f"Schedule publish failed: {e}")
+        raise HTTPException(status_code=502, detail="הפרסום נכשל. בדוק את הלוג.")
+    return {"status": "ok", "path": os.path.basename(path)}
+
+
+@app.get("/api/schedule/export")
+async def export_schedule():
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="No schedule to export")
+    text = schedule_render.render_schedule_text(schedule)
+    filename = schedule_render.filename_for(schedule)
+    # Content-Disposition headers must be latin-1; the Hebrew filename needs the
+    # RFC 5987 filename*= form (a plain ASCII fallback name covers old clients).
+    from urllib.parse import quote
+    disposition = f"attachment; filename=schedule.txt; filename*=UTF-8''{quote(filename)}"
+    return PlainTextResponse(text, headers={"Content-Disposition": disposition})
+
+
+@app.post("/api/agent/apply")
+async def agent_apply(proposal: dict):
+    try:
+        result = agent.apply(proposal)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Agent apply failed: {e}")
+        raise HTTPException(status_code=502, detail="השינוי לא בוצע. נסה שוב.")
+
+    try:
+        rebuild_model()
+    except Exception as e:
+        logger.error(f"Rebuild failed after agent apply: {e}")
+        raise HTTPException(status_code=502, detail="נשמר, אך הבוט נכשל בטעינה מחדש. בדוק את הלוג.")
+
+    return {"status": "ok", "result": result}
+
+
+@app.get("/api/kb")
+async def get_kb():
+    return kb_render.load_kb()
+
+
+@app.put("/api/kb")
+async def put_kb(kb: dict):
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    try:
+        rebuild_model()
+    except Exception as e:
+        logger.error(f"Rebuild failed after KB edit: {e}")
+        raise HTTPException(status_code=502, detail="Saved, but the assistant failed to reload. Check the server log.")
+    return {"status": "ok"}
+
+
+class NoticeIn(BaseModel):
+    text: str
+    priority: str = "normal"
+    active: bool = True
+
+
+class NoticePatch(BaseModel):
+    text: str | None = None
+    priority: str | None = None
+    active: bool | None = None
+
+
+def _apply_notices():
+    """Re-renders special_instructions.txt and reloads the model — the same
+    follow-up a KB edit needs, since both change what build_model() reads."""
+    notices_render.render_special_instructions()
+    try:
+        rebuild_model()
+    except Exception as e:
+        logger.error(f"Rebuild failed after notice change: {e}")
+        raise HTTPException(status_code=502, detail="Saved, but the assistant failed to reload. Check the server log.")
+
+
+@app.get("/api/notices")
+async def list_notices():
+    return notices_render.load_notices()
+
+
+@app.post("/api/notices")
+async def create_notice(body: NoticeIn):
+    notices = notices_render.load_notices()
+    notice = notices_render.new_notice(body.text, body.priority, body.active)
+    notices.append(notice)
+    notices_render.save_notices(notices)
+    _apply_notices()
+    return notice
+
+
+@app.patch("/api/notices/{notice_id}")
+async def patch_notice(notice_id: str, body: NoticePatch):
+    notices = notices_render.load_notices()
+    for notice in notices:
+        if notice["id"] == notice_id:
+            for field, value in body.model_dump(exclude_none=True).items():
+                notice[field] = value
+            notices_render.save_notices(notices)
+            _apply_notices()
+            return notice
+    raise HTTPException(status_code=404, detail="Notice not found")
+
+
+@app.delete("/api/notices/{notice_id}")
+async def delete_notice(notice_id: str):
+    notices = notices_render.load_notices()
+    remaining = [n for n in notices if n["id"] != notice_id]
+    if len(remaining) == len(notices):
+        raise HTTPException(status_code=404, detail="Notice not found")
+    notices_render.save_notices(remaining)
+    _apply_notices()
+    return {"status": "ok"}
+
+
+class ComplaintAction(BaseModel):
+    action: str  # "assign" | "handled" | "dismiss"
+    note: str | None = None
+    handled_by: str | None = None
+
+
+@app.get("/api/complaints")
+async def list_complaints():
+    try:
+        return sheets_write.get_complaints()
+    except Exception as e:
+        logger.error(f"Failed to read complaints: {e}")
+        raise HTTPException(status_code=502, detail="Could not read the פניות ציבור sheet. Check the server log.")
+
+
+@app.patch("/api/complaints/{row}")
+async def patch_complaint(row: int, body: ComplaintAction):
+    today = time.strftime("%d/%m")
+    try:
+        if body.action == "assign":
+            sheets_write.update_complaint(row, assigned_date=today, handled_by=body.handled_by or "קבלה")
+        elif body.action == "handled":
+            sheets_write.update_complaint(row, resolution=body.note or "טופל", resolved_date=today)
+        elif body.action == "dismiss":
+            sheets_write.update_complaint(row, resolution=body.note or "לא פנייה אמיתית — נסגר", resolved_date=today)
+        else:
+            raise HTTPException(status_code=400, detail="action must be assign, handled, or dismiss")
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update complaint row {row}: {e}")
+        raise HTTPException(status_code=502, detail="Could not write to the פניות ציבור sheet. Check the server log.")
+    return {"status": "ok"}

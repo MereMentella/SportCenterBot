@@ -118,6 +118,61 @@ def _format_phone(phone):
     return phone
 
 
+COLUMN_KEYS = [
+    "customer_name", "customer_id", "customer_phone", "date_raised", "logged_by",
+    "details", "topic", "assigned_date", "handled_by", "resolution", "resolved_date",
+]
+
+
+def get_complaints():
+    """Reads the current tab's rows into dicts keyed by COLUMN_KEYS, each carrying
+    its real 1-indexed sheet row number (row 1 is the header) so a PATCH can write
+    back to the exact same row. Raises on any failure — the caller decides how to
+    surface that (unlike log_complaint, there's no local-file fallback to read from
+    reliably, since a failed write there is possible mid-append)."""
+    service = _get_service()
+    tab = _resolve_tab(service)
+    result = service.spreadsheets().values().get(
+        spreadsheetId=COMPLAINTS_SHEET_ID, range=f"'{tab}'!A2:K1000"
+    ).execute()
+    rows = result.get("values", [])
+    complaints = []
+    for i, row in enumerate(rows):
+        padded = row + [""] * (len(COLUMN_KEYS) - len(row))
+        record = dict(zip(COLUMN_KEYS, padded))
+        if not any(record.values()):
+            continue
+        record["row"] = i + 2
+        complaints.append(record)
+    return complaints
+
+
+def update_complaint(row, handled_by=None, resolution=None, resolved_date=None, assigned_date=None):
+    """Writes back into the resolution columns (H-K) of one existing row —
+    the same columns a human filling out the פניות ציבור form by hand would use.
+    Only the columns passed are touched; the rest of the row is left alone."""
+    service = _get_service()
+    tab = _resolve_tab(service)
+    updates = []
+    if assigned_date is not None:
+        updates.append((f"'{tab}'!H{row}", assigned_date))
+    if handled_by is not None:
+        updates.append((f"'{tab}'!I{row}", handled_by))
+    if resolution is not None:
+        updates.append((f"'{tab}'!J{row}", resolution))
+    if resolved_date is not None:
+        updates.append((f"'{tab}'!K{row}", resolved_date))
+    if not updates:
+        return
+    service.spreadsheets().values().batchUpdate(
+        spreadsheetId=COMPLAINTS_SHEET_ID,
+        body={
+            "valueInputOption": "USER_ENTERED",
+            "data": [{"range": rng, "values": [[val]]} for rng, val in updates],
+        },
+    ).execute()
+
+
 def log_complaint(
     category,
     summary,
