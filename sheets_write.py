@@ -50,6 +50,8 @@ HEADER_ROW = [
 
 _service = None
 _resolved_tab = None
+_resolved_tab_at = None
+_TAB_CACHE_TTL_SECONDS = 3600
 
 HEBREW_MONTHS = [
     "ינואר", "פברואר", "מרץ", "אפריל", "מאי", "יוני",
@@ -62,10 +64,11 @@ def _resolve_tab(service):
     tab-per-month convention. Priority: explicit COMPLAINTS_SHEET_TAB if it
     exists on the spreadsheet → the current Hebrew month's tab (tolerating the
     file's naming drift, e.g. 'יולי 26' vs 'יולי 2026') → the last tab.
-    Cached per process; raises on API failure so log_complaint() falls back
-    to the local JSONL."""
-    global _resolved_tab
-    if _resolved_tab:
+    Cached per process for _TAB_CACHE_TTL_SECONDS (a month rollover shouldn't
+    need a process restart to pick up the new month's tab); raises on API
+    failure so log_complaint() falls back to the local JSONL."""
+    global _resolved_tab, _resolved_tab_at
+    if _resolved_tab and _resolved_tab_at and (time.time() - _resolved_tab_at) < _TAB_CACHE_TTL_SECONDS:
         return _resolved_tab
 
     meta = service.spreadsheets().get(spreadsheetId=COMPLAINTS_SHEET_ID).execute()
@@ -73,6 +76,7 @@ def _resolve_tab(service):
 
     if COMPLAINTS_SHEET_TAB and COMPLAINTS_SHEET_TAB in titles:
         _resolved_tab = COMPLAINTS_SHEET_TAB
+        _resolved_tab_at = time.time()
         return _resolved_tab
 
     now = datetime.datetime.now()
@@ -82,9 +86,11 @@ def _resolve_tab(service):
         t = title.strip()
         if t.startswith(month) and t[len(month):].strip() in year_variants:
             _resolved_tab = title
+            _resolved_tab_at = time.time()
             return _resolved_tab
 
     _resolved_tab = titles[-1]
+    _resolved_tab_at = time.time()
     return _resolved_tab
 
 
@@ -123,6 +129,11 @@ COLUMN_KEYS = [
     "details", "topic", "assigned_date", "handled_by", "resolution", "resolved_date",
 ]
 
+# COLUMN_KEYS is positionally A→K — derive letters from it so the column
+# layout has exactly one source of truth (previously update_complaint()
+# hardcoded H/I/J/K separately from this list).
+_COLUMN_LETTER = {key: chr(ord("A") + i) for i, key in enumerate(COLUMN_KEYS)}
+
 
 def get_complaints():
     """Reads the current tab's rows into dicts keyed by COLUMN_KEYS, each carrying
@@ -147,21 +158,34 @@ def get_complaints():
     return complaints
 
 
-def update_complaint(row, handled_by=None, resolution=None, resolved_date=None, assigned_date=None):
-    """Writes back into the resolution columns (H-K) of one existing row —
-    the same columns a human filling out the פניות ציבור form by hand would use.
-    Only the columns passed are touched; the rest of the row is left alone."""
+def update_complaint(row, *, handled_by=None, resolution=None, resolved_date=None,
+                      assigned_date=None, details=None, topic=None):
+    """Writes back into one existing row of the פניות ציבור sheet. Only the
+    columns passed as keyword args are touched — everything else in the row
+    is left alone. "" is a legal value (e.g. clearing resolution/resolved_date
+    to reopen a complaint); only None is treated as "don't touch this column".
+
+    row must be a real 1-indexed data row (2..1000, matching the A2:K1000
+    range get_complaints() reads) — row 1 is the Hebrew header row."""
+    if not isinstance(row, int) or not (2 <= row <= 1000):
+        raise ValueError(f"row must be an int in [2, 1000] (got {row!r}) — row 1 is the header")
+
+    fields = {
+        "assigned_date": assigned_date,
+        "handled_by": handled_by,
+        "resolution": resolution,
+        "resolved_date": resolved_date,
+        "details": details,
+        "topic": topic,
+    }
+
     service = _get_service()
     tab = _resolve_tab(service)
-    updates = []
-    if assigned_date is not None:
-        updates.append((f"'{tab}'!H{row}", assigned_date))
-    if handled_by is not None:
-        updates.append((f"'{tab}'!I{row}", handled_by))
-    if resolution is not None:
-        updates.append((f"'{tab}'!J{row}", resolution))
-    if resolved_date is not None:
-        updates.append((f"'{tab}'!K{row}", resolved_date))
+    updates = [
+        (f"'{tab}'!{_COLUMN_LETTER[key]}{row}", value)
+        for key, value in fields.items()
+        if value is not None
+    ]
     if not updates:
         return
     service.spreadsheets().values().batchUpdate(

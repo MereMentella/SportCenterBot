@@ -1,0 +1,1085 @@
+"""
+agent_actions.py
+
+The AI agent's action registry — one Action per operation the staff app can
+perform, self-describing enough that agent.py's two-stage prompts are
+generated from it rather than hand-written per action. Adding action #N
+means adding one registry entry here; it should never require touching
+agent.py's prompt text.
+
+Context convention: every Action.context is a callable(staff_message) -> ctx.
+List-addressable contexts (notices, KB items/sections, complaints) return
+`(entries, allowed_indices)` — `allowed_indices` is None for a full small
+list (any in-range index is fine) or a set for a shortlisted subset (only
+indices actually shown to the model are acceptable). Non-list contexts
+(the schedule summary) just return the raw value. Each action's own
+validate()/preview() know which shape their context has.
+
+Each Action:
+- context(staff_message)  -> the (small, scoped) live-data view the model
+                     may reference by index. None if the action needs no
+                     context (e.g. schedule_publish takes no parameters).
+- context_render(ctx) -> the Hebrew text block injected into the stage-B
+                     prompt.
+- fields          -> flat field schema for the stage-B "fill in the params"
+                     prompt. Types are limited to str/int/bool/enum — no
+                     nesting, no arrays — to keep a 70B model's JSON honest.
+- validate(params, ctx) -> raises AgentValidationError with a Hebrew message
+                     on any model mistake (bad index, bad format, index not
+                     among what was actually shown); returns a "resolved"
+                     dict with server-side identity (ids/coords/fingerprints)
+                     the model never gets to invent.
+- preview(resolved, ctx) -> {"before", "after", "warnings", "anchor"}, ALL
+                     computed from live data — never model-authored prose.
+                     `anchor` is a small dict the frontend uses to find the
+                     exact row/field to render the suggestion against.
+- apply(resolved) -> performs the write via the existing load_*/save_*/
+                     render_* functions. Re-verifies identity (fingerprint or
+                     existence) itself before writing, so a proposal approved
+                     against data that has since changed fails loudly instead
+                     of silently overwriting something else.
+- needs_rebuild   -> whether this action touches files build_model() reads
+                     (knowledge_base/*.txt via KB/notices/schedule-publish).
+                     Complaint actions and schedule-draft saves don't, so
+                     approving them shouldn't cost a model rebuild.
+- destructive     -> the frontend styles the approve control as a warning.
+"""
+
+import os
+import re
+import time
+
+import agent_context
+import bot_core
+import kb_render
+import notices_render
+import schedule_render
+import sheets_write
+
+_TIME_RANGE_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
+_NAME_TO_WEEKDAY = {v: k for k, v in bot_core._HEBREW_WEEKDAYS.items()}
+
+
+class AgentValidationError(Exception):
+    """A model mistake caught during validate()/preview() — bad index, bad
+    format, an index outside what was actually shown, a target that no
+    longer exists. Turned into a clean Hebrew "unsupported" response by
+    agent.py; never surfaces as a 502."""
+
+
+class Action:
+    def __init__(self, id, label, section, description, examples, context, context_render,
+                 fields, validate, preview, apply, needs_rebuild=False, destructive=False):
+        self.id = id
+        self.label = label
+        self.section = section
+        self.description = description
+        self.examples = examples
+        self._context = context
+        self._context_render = context_render
+        self.fields = fields
+        self._validate = validate
+        self._preview = preview
+        self._apply = apply
+        self.needs_rebuild = needs_rebuild
+        self.destructive = destructive
+
+    def build_context(self, staff_message):
+        return self._context(staff_message) if self._context else None
+
+    def render_context(self, ctx):
+        return self._context_render(ctx) if self._context_render else ""
+
+    def validate(self, params, ctx):
+        return self._validate(params, ctx)
+
+    def preview(self, resolved, ctx):
+        return self._preview(resolved, ctx)
+
+    def apply(self, resolved):
+        return self._apply(resolved)
+
+
+def _require_str(params, key, hint):
+    value = params.get(key)
+    value = value.strip() if isinstance(value, str) else ""
+    if not value:
+        raise AgentValidationError(hint)
+    return value
+
+
+def _require_index(params, key, entries, allowed, hint):
+    """Resolves an index against a (entries, allowed_indices) context. When
+    `allowed` is a set, the index must be a member of it (only what the model
+    was actually shown) rather than merely in range — a model hallucinating
+    an index it was never given is rejected, not silently retargeted."""
+    idx = params.get(key)
+    if not isinstance(idx, int):
+        raise AgentValidationError(hint)
+    if allowed is not None:
+        if idx not in allowed:
+            raise AgentValidationError(hint)
+        item = next((e for e in entries if e["index"] == idx), None)
+    else:
+        item = entries[idx] if 0 <= idx < len(entries) else None
+    if item is None:
+        raise AgentValidationError(hint)
+    return item
+
+
+def _find_complaint_by_row(row):
+    for c in sheets_write.get_complaints():
+        if c.get("row") == row:
+            return c
+    return None
+
+
+# ============================================================
+# notice_create
+# ============================================================
+
+def _notice_create_validate(params, ctx):
+    text = _require_str(params, "text", "לא צוין תוכן להודעה.")
+    priority = params.get("priority")
+    if priority not in ("high", "normal"):
+        priority = "normal"
+    return {"text": text, "priority": priority}
+
+
+def _notice_create_preview(resolved, ctx):
+    entries, _ = ctx
+    active = [n for n in entries if n["active"]]
+    before = " · ".join(n["text"] for n in active) if active else "אין הודעה פעילה כרגע"
+    return {
+        "before": before,
+        "after": resolved["text"],
+        "warnings": [],
+        "anchor": {"kind": "notice_new"},
+    }
+
+
+def _notice_create_apply(resolved):
+    notices = notices_render.load_notices()
+    notice = notices_render.new_notice(resolved["text"], resolved["priority"], True)
+    notices.append(notice)
+    notices_render.save_notices(notices)
+    notices_render.render_special_instructions()
+    return notice
+
+
+# ============================================================
+# notice_update_text
+# ============================================================
+
+def _notice_update_text_validate(params, ctx):
+    entries, allowed = ctx
+    target = _require_index(params, "notice_index", entries, allowed, "לא נמצאה הודעה מתאימה.")
+    text = _require_str(params, "text", "לא צוין תוכן מעודכן.")
+    return {"notice_id": target["id"], "text": text, "_before_text": target["text"]}
+
+
+def _notice_update_text_preview(resolved, ctx):
+    return {
+        "before": resolved["_before_text"],
+        "after": resolved["text"],
+        "warnings": [],
+        "anchor": {"kind": "notice", "id": resolved["notice_id"]},
+    }
+
+
+def _notice_update_text_apply(resolved):
+    notices = notices_render.load_notices()
+    for n in notices:
+        if n["id"] == resolved["notice_id"]:
+            n["text"] = resolved["text"]
+            notices_render.save_notices(notices)
+            notices_render.render_special_instructions()
+            return n
+    raise ValueError("ההודעה כבר לא קיימת — נסח את הבקשה מחדש.")
+
+
+# ============================================================
+# notice_set_active — covers both activate and deactivate
+# ============================================================
+
+def _notice_set_active_validate(params, ctx):
+    entries, allowed = ctx
+    target = _require_index(params, "notice_index", entries, allowed, "לא נמצאה הודעה מתאימה.")
+    active = params.get("active")
+    if not isinstance(active, bool):
+        raise AgentValidationError("לא ברור אם להפעיל או להשבית את ההודעה.")
+    return {"notice_id": target["id"], "active": active}
+
+
+def _notice_set_active_preview(resolved, ctx):
+    entries, _ = ctx
+    match = next((n for n in entries if n["id"] == resolved["notice_id"]), None)
+    if match is None:
+        raise AgentValidationError("ההודעה כבר לא קיימת.")
+    state = lambda a: "פעיל" if a else "לא פעיל"
+    return {
+        "before": f'{state(match["active"])}: {match["text"]}',
+        "after": f'{state(resolved["active"])}: {match["text"]}',
+        "warnings": [],
+        "anchor": {"kind": "notice", "id": resolved["notice_id"]},
+    }
+
+
+def _notice_set_active_apply(resolved):
+    notices = notices_render.load_notices()
+    for n in notices:
+        if n["id"] == resolved["notice_id"]:
+            n["active"] = resolved["active"]
+            notices_render.save_notices(notices)
+            notices_render.render_special_instructions()
+            return n
+    raise ValueError("ההודעה כבר לא קיימת — נסח את הבקשה מחדש.")
+
+
+# ============================================================
+# notice_delete
+# ============================================================
+
+def _notice_delete_validate(params, ctx):
+    entries, allowed = ctx
+    target = _require_index(params, "notice_index", entries, allowed, "לא נמצאה הודעה מתאימה.")
+    return {"notice_id": target["id"], "_before_text": target["text"]}
+
+
+def _notice_delete_preview(resolved, ctx):
+    return {
+        "before": resolved["_before_text"],
+        "after": "(ההודעה תימחק)",
+        "warnings": [],
+        "anchor": {"kind": "notice", "id": resolved["notice_id"]},
+    }
+
+
+def _notice_delete_apply(resolved):
+    notices = notices_render.load_notices()
+    remaining = [n for n in notices if n["id"] != resolved["notice_id"]]
+    if len(remaining) == len(notices):
+        raise ValueError("ההודעה כבר לא קיימת — נסח את הבקשה מחדש.")
+    notices_render.save_notices(remaining)
+    notices_render.render_special_instructions()
+    return {"deleted": resolved["notice_id"]}
+
+
+# ============================================================
+# kb_price_set
+# ============================================================
+
+def _kb_price_set_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "item_index", entries, allowed, "לא נמצא פריט מחיר מתאים.")
+    price = str(params.get("price", "")).strip()
+    if not price.isdigit():
+        raise AgentValidationError("המחיר חייב להיות מספר.")
+    discounted = params.get("discounted")
+    if discounted is not None:
+        discounted = str(discounted).strip()
+        if discounted and not discounted.isdigit():
+            raise AgentValidationError("מחיר ההנחה חייב להיות מספר.")
+    return {
+        "_topic_idx": item["_topic_idx"],
+        "_section_idx": item["_section_idx"],
+        "_item_idx": item["_item_idx"],
+        "fingerprint": item["fingerprint"],
+        "label": item["label"],
+        "price": price,
+        "discounted": discounted or None,
+    }
+
+
+def _kb_price_set_preview(resolved, ctx):
+    entries, _ = ctx
+    item = _find_kb_item(entries, resolved)
+    if item is None:
+        raise AgentValidationError("הפריט כבר לא קיים.")
+    after_discounted = resolved["discounted"] or item.get("discounted")
+    after = f'{item["label"]}: {resolved["price"]} ש"ח'
+    if after_discounted:
+        after += f' (הנחה: {after_discounted} ש"ח)'
+    return {
+        "before": item["fingerprint"],
+        "after": after,
+        "warnings": [],
+        "anchor": _kb_anchor(resolved),
+    }
+
+
+def _kb_price_set_apply(resolved):
+    kb = kb_render.load_kb()
+    item = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]["items"][resolved["_item_idx"]]
+    if kb_render.render_item(item) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    item["price"] = resolved["price"]
+    if resolved["discounted"]:
+        item["discounted"] = resolved["discounted"]
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return item
+
+
+def _find_kb_item(entries, resolved):
+    coords = (resolved["_topic_idx"], resolved["_section_idx"], resolved["_item_idx"])
+    return next((e for e in entries if (e["_topic_idx"], e["_section_idx"], e["_item_idx"]) == coords), None)
+
+
+def _kb_anchor(resolved):
+    return {
+        "kind": "kb_item",
+        "topic_idx": resolved["_topic_idx"],
+        "section_idx": resolved["_section_idx"],
+        "item_idx": resolved["_item_idx"],
+    }
+
+
+# ============================================================
+# kb_hours_set
+# ============================================================
+
+def _kb_hours_set_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "item_index", entries, allowed, "לא נמצא פריט שעות מתאים.")
+    value = _require_str(params, "value", "לא צוינו שעות.")
+    if not _TIME_RANGE_RE.match(value):
+        raise AgentValidationError('פורמט השעות לא תקין (למשל 06:00-18:00).')
+    return {
+        "_topic_idx": item["_topic_idx"],
+        "_section_idx": item["_section_idx"],
+        "_item_idx": item["_item_idx"],
+        "fingerprint": item["fingerprint"],
+        "label": item["label"],
+        "value": value,
+    }
+
+
+def _kb_hours_set_preview(resolved, ctx):
+    entries, _ = ctx
+    item = _find_kb_item(entries, resolved)
+    if item is None:
+        raise AgentValidationError("הפריט כבר לא קיים.")
+    return {
+        "before": item["fingerprint"],
+        "after": f'{item["label"]}: {resolved["value"]}',
+        "warnings": [],
+        "anchor": _kb_anchor(resolved),
+    }
+
+
+def _kb_hours_set_apply(resolved):
+    kb = kb_render.load_kb()
+    item = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]["items"][resolved["_item_idx"]]
+    if kb_render.render_item(item) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    item["value"] = resolved["value"]
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return item
+
+
+# ============================================================
+# kb_text_set — "edit the rules"
+# ============================================================
+
+def _kb_text_set_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "item_index", entries, allowed, "לא נמצא סעיף מתאים ברשימה שהוצגה.")
+    text = _require_str(params, "text", "לא צוין תוכן לעדכון.")
+    return {
+        "_topic_idx": item["_topic_idx"],
+        "_section_idx": item["_section_idx"],
+        "_item_idx": item["_item_idx"],
+        "fingerprint": item["fingerprint"],
+        "text": text,
+    }
+
+
+def _kb_text_set_preview(resolved, ctx):
+    entries, _ = ctx
+    item = _find_kb_item(entries, resolved)
+    before = item["fingerprint"] if item else resolved["fingerprint"]
+    return {
+        "before": before,
+        "after": f'* {resolved["text"]}',
+        "warnings": [],
+        "anchor": _kb_anchor(resolved),
+    }
+
+
+def _kb_text_set_apply(resolved):
+    kb = kb_render.load_kb()
+    item = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]["items"][resolved["_item_idx"]]
+    if kb_render.render_item(item) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    item["text"] = resolved["text"]
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return item
+
+
+# ============================================================
+# kb_text_add
+# ============================================================
+
+def _kb_text_add_validate(params, ctx):
+    entries, allowed = ctx
+    section = _require_index(params, "section_index", entries, allowed, "לא נמצא סעיף מתאים.")
+    text = _require_str(params, "text", "לא צוין תוכן להוספה.")
+    return {"_topic_idx": section["_topic_idx"], "_section_idx": section["_section_idx"], "text": text}
+
+
+def _kb_text_add_preview(resolved, ctx):
+    entries, _ = ctx
+    section = next(
+        (e for e in entries if (e["_topic_idx"], e["_section_idx"]) == (resolved["_topic_idx"], resolved["_section_idx"])),
+        None,
+    )
+    label = f'{section["topic"]} / {" / ".join(section["headers"]) or "כללי"}' if section else "הסעיף"
+    return {
+        "before": f'(שורה חדשה תתווסף ל{label})',
+        "after": f'* {resolved["text"]}',
+        "warnings": [],
+        "anchor": {"kind": "kb_item_new", "topic_idx": resolved["_topic_idx"], "section_idx": resolved["_section_idx"]},
+    }
+
+
+def _kb_text_add_apply(resolved):
+    kb = kb_render.load_kb()
+    section = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]
+    new_item = {"type": "text", "text": resolved["text"]}
+    section["items"].append(new_item)
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return new_item
+
+
+# ============================================================
+# kb_item_delete — across all kinds
+# ============================================================
+
+def _kb_item_delete_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "item_index", entries, allowed, "לא נמצא פריט מתאים למחיקה.")
+    return {
+        "_topic_idx": item["_topic_idx"],
+        "_section_idx": item["_section_idx"],
+        "_item_idx": item["_item_idx"],
+        "fingerprint": item["fingerprint"],
+    }
+
+
+def _kb_item_delete_preview(resolved, ctx):
+    entries, _ = ctx
+    item = _find_kb_item(entries, resolved)
+    before = item["fingerprint"] if item else resolved["fingerprint"]
+    return {
+        "before": before,
+        "after": "(הפריט יימחק)",
+        "warnings": [],
+        "anchor": _kb_anchor(resolved),
+    }
+
+
+def _kb_item_delete_apply(resolved):
+    kb = kb_render.load_kb()
+    items = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]["items"]
+    idx = resolved["_item_idx"]
+    if not (0 <= idx < len(items)) or kb_render.render_item(items[idx]) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    removed = items.pop(idx)
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return removed
+
+
+# ============================================================
+# schedule_day_set
+# ============================================================
+
+import datetime  # noqa: E402
+
+
+def _schedule_day_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    try:
+        parsed = datetime.date.fromisoformat(str(params.get("date")))
+    except (TypeError, ValueError):
+        raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-09-12).")
+    start = datetime.date.fromisoformat(ctx["start_date"])
+    end = datetime.date.fromisoformat(ctx["end_date"])
+    if not (start <= parsed <= end):
+        raise AgentValidationError(f'התאריך מחוץ לטווח הלוח הטעון ({ctx["start_date"]} עד {ctx["end_date"]}).')
+    closed = bool(params.get("closed", False))
+    pool = params.get("pool")
+    gym = params.get("gym")
+    note = params.get("note")
+    note = str(note).strip() or None if note else None
+    if pool is not None:
+        pool = str(pool).strip() or None
+    if gym is not None:
+        gym = str(gym).strip() or None
+    if not closed:
+        for label, val in (("שעות בריכה", pool), ("שעות חדר כושר", gym)):
+            if val and not _TIME_RANGE_RE.match(val):
+                raise AgentValidationError(f'{label} בפורמט לא תקין (למשל 06:00-22:00).')
+    return {"date": parsed.isoformat(), "closed": closed, "pool": pool, "gym": gym, "note": note, "_weekday": parsed.weekday()}
+
+
+def _day_before_after(resolved, ctx, apply_new):
+    weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
+    default = ctx["weekly_defaults"].get(str(resolved["_weekday"]), {})
+    existing = ctx.get("exceptions", {}).get(resolved["date"])
+    if existing:
+        if existing.get("closed"):
+            before = "סגור" + (f' — {existing["note"]}' if existing.get("note") else "")
+        else:
+            before = f'בריכה {existing.get("pool") or default.get("pool", "—")} · חדר כושר {existing.get("gym") or default.get("gym", "—")}'
+    else:
+        before = f'ברירת מחדל — בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}'
+    after = apply_new(default)
+    day_label = f'יום {weekday_name} {resolved["date"]}'
+    return f'{day_label}: {before}', f'{day_label}: {after}'
+
+
+def _schedule_day_set_preview(resolved, ctx):
+    def apply_new(default):
+        if resolved["closed"]:
+            return "סגור" + (f' — {resolved["note"]}' if resolved["note"] else "")
+        text = f'בריכה {resolved["pool"] or default.get("pool", "—")} · חדר כושר {resolved["gym"] or default.get("gym", "—")}'
+        if resolved["note"]:
+            text += f' — {resolved["note"]}'
+        return text
+
+    before, after = _day_before_after(resolved, ctx, apply_new)
+    return {
+        "before": before,
+        "after": after,
+        "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
+        "anchor": {"kind": "schedule_day", "date": resolved["date"]},
+    }
+
+
+def _schedule_day_set_apply(resolved):
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise ValueError("הלוח כבר לא קיים — נסח את הבקשה מחדש.")
+    exceptions = schedule.setdefault("exceptions", {})
+    if resolved["closed"]:
+        entry = {"closed": True}
+        if resolved["note"]:
+            entry["note"] = resolved["note"]
+    else:
+        entry = {}
+        if resolved["pool"]:
+            entry["pool"] = resolved["pool"]
+        if resolved["gym"]:
+            entry["gym"] = resolved["gym"]
+        if resolved["note"]:
+            entry["note"] = resolved["note"]
+    exceptions[resolved["date"]] = entry
+    schedule_render.save_schedule(schedule)
+    return entry
+
+
+# ============================================================
+# schedule_day_reset
+# ============================================================
+
+def _schedule_day_reset_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    try:
+        parsed = datetime.date.fromisoformat(str(params.get("date")))
+    except (TypeError, ValueError):
+        raise AgentValidationError("תאריך לא תקין.")
+    if parsed.isoformat() not in ctx.get("exceptions", {}):
+        raise AgentValidationError("אין חריגה קיימת בתאריך הזה לאיפוס.")
+    return {"date": parsed.isoformat(), "_weekday": parsed.weekday()}
+
+
+def _schedule_day_reset_preview(resolved, ctx):
+    before, after = _day_before_after(resolved, ctx, lambda default: f'ברירת מחדל — בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}')
+    return {
+        "before": before,
+        "after": after,
+        "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
+        "anchor": {"kind": "schedule_day", "date": resolved["date"]},
+    }
+
+
+def _schedule_day_reset_apply(resolved):
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise ValueError("הלוח כבר לא קיים.")
+    exceptions = schedule.get("exceptions", {})
+    if resolved["date"] not in exceptions:
+        raise ValueError("החריגה כבר לא קיימת — נסח את הבקשה מחדש.")
+    del exceptions[resolved["date"]]
+    schedule_render.save_schedule(schedule)
+    return {"date": resolved["date"]}
+
+
+# ============================================================
+# schedule_weekly_default_set
+# ============================================================
+
+def _schedule_weekly_default_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    name = params.get("weekday_name")
+    if name not in _NAME_TO_WEEKDAY:
+        raise AgentValidationError("שם היום לא זוהה. יש לציין יום בעברית (ראשון עד שבת).")
+    weekday = _NAME_TO_WEEKDAY[name]
+    pool = params.get("pool")
+    gym = params.get("gym")
+    if pool is not None:
+        pool = str(pool).strip() or None
+    if gym is not None:
+        gym = str(gym).strip() or None
+    for label, val in (("שעות בריכה", pool), ("שעות חדר כושר", gym)):
+        if val and not _TIME_RANGE_RE.match(val):
+            raise AgentValidationError(f'{label} בפורמט לא תקין (למשל 06:00-22:00).')
+    if pool is None and gym is None:
+        raise AgentValidationError("לא צוינו שעות לעדכון.")
+    return {"weekday": weekday, "weekday_name": name, "pool": pool, "gym": gym}
+
+
+def _schedule_weekly_default_set_preview(resolved, ctx):
+    default = ctx["weekly_defaults"].get(str(resolved["weekday"]), {})
+    before = f'בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}'
+    after = f'בריכה {resolved["pool"] or default.get("pool", "—")} · חדר כושר {resolved["gym"] or default.get("gym", "—")}'
+    return {
+        "before": f'{resolved["weekday_name"]}: {before}',
+        "after": f'{resolved["weekday_name"]}: {after}',
+        "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
+        "anchor": {"kind": "weekly_default", "weekday": resolved["weekday"]},
+    }
+
+
+def _schedule_weekly_default_set_apply(resolved):
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise ValueError("הלוח כבר לא קיים.")
+    defaults = schedule.setdefault("weekly_defaults", {})
+    key = str(resolved["weekday"])
+    entry = dict(defaults.get(key, {}))
+    if resolved["pool"]:
+        entry["pool"] = resolved["pool"]
+    if resolved["gym"]:
+        entry["gym"] = resolved["gym"]
+    defaults[key] = entry
+    schedule_render.save_schedule(schedule)
+    return entry
+
+
+# ============================================================
+# schedule_publish
+# ============================================================
+
+def _schedule_publish_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין לוח זמנים טעון לפרסום.")
+    return {}
+
+
+def _schedule_publish_preview(resolved, ctx):
+    return {
+        "before": "הלוח הנוכחי אצל הבוט (לפני הפרסום)",
+        "after": f'לוח {ctx["hebrew_month"]} {ctx["year"]} יפורסם ויעדכן את הבוט מיידית',
+        "warnings": [],
+        "anchor": {"kind": "schedule_publish"},
+    }
+
+
+def _schedule_publish_apply(resolved):
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise ValueError("אין לוח זמנים לפרסום.")
+    path = schedule_render.render_to_kb(schedule)
+    return {"path": os.path.basename(path)}
+
+
+# ============================================================
+# complaint_assign / complaint_resolve / complaint_dismiss / complaint_edit_details
+# ============================================================
+
+def _complaint_assign_validate(params, ctx):
+    entries, allowed = ctx
+    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    handled_by = params.get("handled_by")
+    handled_by = str(handled_by).strip() if handled_by else "קבלה"
+    return {"row": c["row"], "fingerprint": c["fingerprint"], "handled_by": handled_by, "_name": c["name"] or "—", "_details": c["details_short"]}
+
+
+def _complaint_assign_preview(resolved, ctx):
+    return {
+        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
+        "after": f'{resolved["_name"]}: {resolved["_details"]} — הועבר לטיפול {resolved["handled_by"]}',
+        "warnings": [],
+        "anchor": {"kind": "complaint", "row": resolved["row"]},
+    }
+
+
+def _complaint_assign_apply(resolved):
+    current = _find_complaint_by_row(resolved["row"])
+    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    sheets_write.update_complaint(resolved["row"], assigned_date=time.strftime("%d/%m"), handled_by=resolved["handled_by"])
+    return {"row": resolved["row"], "handled_by": resolved["handled_by"]}
+
+
+def _complaint_resolve_validate(params, ctx):
+    entries, allowed = ctx
+    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    note = params.get("resolution_note")
+    note = str(note).strip() if note else "טופל"
+    return {"row": c["row"], "fingerprint": c["fingerprint"], "note": note, "_name": c["name"] or "—", "_details": c["details_short"]}
+
+
+def _complaint_resolve_preview(resolved, ctx):
+    return {
+        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
+        "after": f'{resolved["_name"]}: {resolved["_details"]} — טופל ({resolved["note"]})',
+        "warnings": [],
+        "anchor": {"kind": "complaint", "row": resolved["row"]},
+    }
+
+
+def _complaint_resolve_apply(resolved):
+    current = _find_complaint_by_row(resolved["row"])
+    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    sheets_write.update_complaint(resolved["row"], resolution=resolved["note"], resolved_date=time.strftime("%d/%m"))
+    return {"row": resolved["row"], "resolution": resolved["note"]}
+
+
+def _complaint_dismiss_validate(params, ctx):
+    entries, allowed = ctx
+    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    reason = params.get("reason")
+    reason = str(reason).strip() if reason else "לא פנייה אמיתית — נסגר"
+    return {"row": c["row"], "fingerprint": c["fingerprint"], "reason": reason, "_name": c["name"] or "—", "_details": c["details_short"]}
+
+
+def _complaint_dismiss_preview(resolved, ctx):
+    return {
+        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
+        "after": f'{resolved["_name"]}: {resolved["_details"]} — נסגר ({resolved["reason"]})',
+        "warnings": [],
+        "anchor": {"kind": "complaint", "row": resolved["row"]},
+    }
+
+
+def _complaint_dismiss_apply(resolved):
+    current = _find_complaint_by_row(resolved["row"])
+    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    sheets_write.update_complaint(resolved["row"], resolution=resolved["reason"], resolved_date=time.strftime("%d/%m"))
+    return {"row": resolved["row"], "resolution": resolved["reason"]}
+
+
+def _complaint_edit_details_validate(params, ctx):
+    entries, allowed = ctx
+    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    details = _require_str(params, "details", "לא צוין תוכן מעודכן לפנייה.")
+    return {"row": c["row"], "fingerprint": c["fingerprint"], "details": details, "_name": c["name"] or "—", "_before_details": c["details_short"]}
+
+
+def _complaint_edit_details_preview(resolved, ctx):
+    return {
+        "before": f'{resolved["_name"]}: {resolved["_before_details"]}',
+        "after": f'{resolved["_name"]}: {resolved["details"]}',
+        "warnings": [],
+        "anchor": {"kind": "complaint", "row": resolved["row"]},
+    }
+
+
+def _complaint_edit_details_apply(resolved):
+    current = _find_complaint_by_row(resolved["row"])
+    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
+        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    sheets_write.update_complaint(resolved["row"], details=resolved["details"])
+    return {"row": resolved["row"], "details": resolved["details"]}
+
+
+# ============================================================
+# Context helpers (shape: (entries, allowed_indices) or raw value)
+# ============================================================
+
+def _ctx_notices(msg):
+    return agent_context.notices(), None
+
+
+def _ctx_kb_price(msg):
+    return agent_context.kb_items(kind="price"), None
+
+
+def _ctx_kb_hours(msg):
+    return agent_context.kb_items(kind="hours"), None
+
+
+def _ctx_kb_text_shortlisted(msg):
+    return agent_context.shortlist(agent_context.kb_items(kind="text"), msg, text_of=lambda it: it["text"], k=15)
+
+
+def _ctx_kb_sections(msg):
+    return agent_context.kb_sections(), None
+
+
+def _ctx_kb_any_shortlisted(msg):
+    return agent_context.shortlist(
+        agent_context.kb_items(kind=None), msg,
+        text_of=lambda it: it.get("text") or it.get("label") or it.get("value") or "", k=15,
+    )
+
+
+def _ctx_schedule(msg):
+    return agent_context.schedule_summary()
+
+
+def _ctx_complaints_shortlisted(msg):
+    return agent_context.shortlist(
+        agent_context.complaints(open_only=True), msg,
+        text_of=lambda c: f'{c["name"]} {c["details"]}', k=15,
+    )
+
+
+def _render_notices_ctx(ctx):
+    entries, _ = ctx
+    return agent_context.render_notice_lines(entries)
+
+
+def _render_kb_ctx(ctx):
+    entries, _ = ctx
+    return agent_context.render_kb_lines(entries)
+
+
+def _render_kb_sections_ctx(ctx):
+    entries, _ = ctx
+    return agent_context.render_kb_section_lines(entries)
+
+
+def _render_schedule_ctx(ctx):
+    return agent_context.render_schedule_lines(ctx)
+
+
+def _render_complaints_ctx(ctx):
+    entries, _ = ctx
+    return agent_context.render_complaint_lines(entries)
+
+
+# ============================================================
+# Registry
+# ============================================================
+
+ACTIONS = {
+    "notice_create": Action(
+        id="notice_create", label="הודעות מיוחדות", section="special",
+        description="לפרסם הודעה זמנית/חריגה חדשה (סגירת מתקן, אירוע, הנחיית חירום)",
+        examples=["תכתוב הודעה שהבריכה סגורה מחר לתחזוקה"],
+        context=_ctx_notices, context_render=_render_notices_ctx,
+        fields=[
+            ("text", "str", True, "תוכן ההודעה בעברית, משפט ברור ומלא"),
+            ("priority", "enum(high|normal)", False, "high לדחוף/דחוף, אחרת normal"),
+        ],
+        validate=_notice_create_validate, preview=_notice_create_preview, apply=_notice_create_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "notice_update_text": Action(
+        id="notice_update_text", label="הודעות מיוחדות", section="special",
+        description="לעדכן את הנוסח של הודעה קיימת",
+        examples=["תעדכן את ההודעה על הבריכה שהיא סגורה עד יום ראשון"],
+        context=_ctx_notices, context_render=_render_notices_ctx,
+        fields=[
+            ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
+            ("text", "str", True, "הנוסח המעודכן, משפט ברור ומלא"),
+        ],
+        validate=_notice_update_text_validate, preview=_notice_update_text_preview, apply=_notice_update_text_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "notice_set_active": Action(
+        id="notice_set_active", label="הודעות מיוחדות", section="special",
+        description="להפעיל או להשבית הודעה קיימת (בלי למחוק אותה)",
+        examples=["תבטל את ההודעה על מגרשי הטניס", "תפעיל שוב את ההודעה על הבריכה"],
+        context=_ctx_notices, context_render=_render_notices_ctx,
+        fields=[
+            ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
+            ("active", "bool", True, "true להפעיל, false להשבית"),
+        ],
+        validate=_notice_set_active_validate, preview=_notice_set_active_preview, apply=_notice_set_active_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "notice_delete": Action(
+        id="notice_delete", label="הודעות מיוחדות", section="special",
+        description="למחוק הודעה קיימת לצמיתות",
+        examples=["תמחק את ההודעה על מצב חירום"],
+        context=_ctx_notices, context_render=_render_notices_ctx,
+        fields=[("notice_index", "int", True, "אינדקס ההודעה מהרשימה")],
+        validate=_notice_delete_validate, preview=_notice_delete_preview, apply=_notice_delete_apply,
+        needs_rebuild=True, destructive=True,
+    ),
+    "kb_price_set": Action(
+        id="kb_price_set", label="מאגר ידע", section="kb",
+        description="לעדכן מחיר (רגיל ו/או מוזל) של פריט קיים במאגר הידע",
+        examples=["תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל"],
+        context=_ctx_kb_price, context_render=_render_kb_ctx,
+        fields=[
+            ("item_index", "int", True, "אינדקס הפריט מהרשימה"),
+            ("price", "str", True, "המחיר החדש, ספרות בלבד"),
+            ("discounted", "str", False, "מחיר מוזל חדש, ספרות בלבד, או לא לציין כדי להשאיר ללא שינוי"),
+        ],
+        validate=_kb_price_set_validate, preview=_kb_price_set_preview, apply=_kb_price_set_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "kb_hours_set": Action(
+        id="kb_hours_set", label="מאגר ידע", section="kb",
+        description="לעדכן שעות פעילות קבועות (למשל שעות חדר כושר ביום שישי)",
+        examples=["שעות חדר הכושר בשישי יהיו 6:00-16:00"],
+        context=_ctx_kb_hours, context_render=_render_kb_ctx,
+        fields=[
+            ("item_index", "int", True, "אינדקס פריט השעות מהרשימה"),
+            ("value", "str", True, "השעות החדשות, בפורמט HH:MM-HH:MM"),
+        ],
+        validate=_kb_hours_set_validate, preview=_kb_hours_set_preview, apply=_kb_hours_set_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "kb_text_set": Action(
+        id="kb_text_set", label="מאגר ידע", section="kb",
+        description="לתקן/לעדכן כלל או משפט קיים במאגר הידע (מדיניות, נהלים וכד')",
+        examples=["תתקן את הכלל על גיל מינימלי בחדר כושר ל-16"],
+        context=_ctx_kb_text_shortlisted, context_render=_render_kb_ctx,
+        fields=[
+            ("item_index", "int", True, "אינדקס השורה מהרשימה"),
+            ("text", "str", True, "הנוסח המעודכן"),
+        ],
+        validate=_kb_text_set_validate, preview=_kb_text_set_preview, apply=_kb_text_set_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "kb_text_add": Action(
+        id="kb_text_add", label="מאגר ידע", section="kb",
+        description="להוסיף שורה/כלל חדש לסעיף קיים במאגר הידע",
+        examples=["תוסיף לכללי הבריכה שחובה כובע ים"],
+        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+        fields=[
+            ("section_index", "int", True, "אינדקס הסעיף מהרשימה"),
+            ("text", "str", True, "השורה החדשה"),
+        ],
+        validate=_kb_text_add_validate, preview=_kb_text_add_preview, apply=_kb_text_add_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "kb_item_delete": Action(
+        id="kb_item_delete", label="מאגר ידע", section="kb",
+        description="למחוק פריט קיים (מחיר, שעות, או שורת מדיניות) ממאגר הידע",
+        examples=["תמחק את הסעיף על הנחת חייל בחדר כושר"],
+        context=_ctx_kb_any_shortlisted, context_render=_render_kb_ctx,
+        fields=[("item_index", "int", True, "אינדקס הפריט מהרשימה")],
+        validate=_kb_item_delete_validate, preview=_kb_item_delete_preview, apply=_kb_item_delete_apply,
+        needs_rebuild=True, destructive=True,
+    ),
+    "schedule_day_set": Action(
+        id="schedule_day_set", label="טבלת שעות חודשית", section="hours",
+        description="לקבוע חריגה/סגירה ליום ספציפי בלוח הזמנים הטעון (נשמר כטיוטה)",
+        examples=["המרכז סגור ב-12 בספטמבר, ראש השנה"],
+        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        fields=[
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
+            ("closed", "bool", False, "true אם המרכז סגור לגמרי באותו יום"),
+            ("pool", "str", False, "שעות בריכה, פורמט HH:MM-HH:MM, אם רלוונטי"),
+            ("gym", "str", False, "שעות חדר כושר, פורמט HH:MM-HH:MM, אם רלוונטי"),
+            ("note", "str", False, "הערה חופשית, אם יש"),
+        ],
+        validate=_schedule_day_set_validate, preview=_schedule_day_set_preview, apply=_schedule_day_set_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "schedule_day_reset": Action(
+        id="schedule_day_reset", label="טבלת שעות חודשית", section="hours",
+        description="לבטל חריגה קיימת ליום מסוים ולהחזיר אותו לברירת המחדל השבועית",
+        examples=["תבטל את החריגה ל-12 בספטמבר"],
+        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        fields=[("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD")],
+        validate=_schedule_day_reset_validate, preview=_schedule_day_reset_preview, apply=_schedule_day_reset_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "schedule_weekly_default_set": Action(
+        id="schedule_weekly_default_set", label="טבלת שעות חודשית", section="hours",
+        description="לעדכן את שעות ברירת המחדל השבועיות ליום קבוע (לא חריגה חד-פעמית)",
+        examples=["שעות ברירת המחדל בימי שישי יהיו בריכה 6:00-17:00"],
+        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        fields=[
+            ("weekday_name", "enum(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)", True, "שם היום בעברית"),
+            ("pool", "str", False, "שעות בריכה, פורמט HH:MM-HH:MM"),
+            ("gym", "str", False, "שעות חדר כושר, פורמט HH:MM-HH:MM"),
+        ],
+        validate=_schedule_weekly_default_set_validate, preview=_schedule_weekly_default_set_preview,
+        apply=_schedule_weekly_default_set_apply, needs_rebuild=False, destructive=False,
+    ),
+    "schedule_publish": Action(
+        id="schedule_publish", label="טבלת שעות חודשית", section="hours",
+        description="לפרסם את הלוח הטעון ולעדכן את הבוט (אחרי שהחריגות כבר נשמרו כטיוטה)",
+        examples=["תפרסם את לוח הזמנים"],
+        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        fields=[],
+        validate=_schedule_publish_validate, preview=_schedule_publish_preview, apply=_schedule_publish_apply,
+        needs_rebuild=True, destructive=False,
+    ),
+    "complaint_assign": Action(
+        id="complaint_assign", label="פניות ציבור", section="complaints",
+        description="להעביר פנייה פתוחה לטיפול הקבלה או גורם מסוים",
+        examples=["תעביר את הפנייה של מאיה נוח לטיפול הקבלה"],
+        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+        fields=[
+            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("handled_by", "str", False, "שם הגורם המטפל, ברירת מחדל קבלה"),
+        ],
+        validate=_complaint_assign_validate, preview=_complaint_assign_preview, apply=_complaint_assign_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_resolve": Action(
+        id="complaint_resolve", label="פניות ציבור", section="complaints",
+        description="לסמן פנייה פתוחה כטופלה",
+        examples=["תסגור את הפנייה על המים הקרים, טופל"],
+        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+        fields=[
+            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("resolution_note", "str", False, "תיאור קצר של אופן הטיפול"),
+        ],
+        validate=_complaint_resolve_validate, preview=_complaint_resolve_preview, apply=_complaint_resolve_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_dismiss": Action(
+        id="complaint_dismiss", label="פניות ציבור", section="complaints",
+        description="לדחות/לסגור פנייה שאינה פנייה אמיתית — זו הדרך למחוק פנייה מהרשימה הפתוחה",
+        examples=["תמחק את הפנייה הזאת, זו לא פנייה אמיתית"],
+        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+        fields=[
+            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("reason", "str", False, "הסיבה לדחייה"),
+        ],
+        validate=_complaint_dismiss_validate, preview=_complaint_dismiss_preview, apply=_complaint_dismiss_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_edit_details": Action(
+        id="complaint_edit_details", label="פניות ציבור", section="complaints",
+        description="לתקן/לעדכן את תיאור הפנייה (פירוט הפנייה) של פנייה קיימת",
+        examples=["תתקן את הפירוט בפנייה של דנה — היא התלוננה על המקלחות"],
+        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+        fields=[
+            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("details", "str", True, "הפירוט המעודכן"),
+        ],
+        validate=_complaint_edit_details_validate, preview=_complaint_edit_details_preview,
+        apply=_complaint_edit_details_apply, needs_rebuild=False, destructive=False,
+    ),
+}
+
+
+def public_catalog():
+    """The action list exposed to the frontend (chips) and the router prompt
+    — never includes internal callables."""
+    return [
+        {"id": a.id, "label": a.label, "section": a.section, "description": a.description, "examples": a.examples}
+        for a in ACTIONS.values()
+    ]

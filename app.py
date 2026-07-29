@@ -65,15 +65,20 @@ def initialize_gemini():
 def rebuild_model():
     """Rebuilds the model from knowledge_base/*.txt and refreshes every active
     session onto it. Shared by the Drive-sync loop and the KB-editing API —
-    both change the same files on disk and need the same follow-up."""
+    both change the same files on disk and need the same follow-up.
+
+    Swaps each session's system instruction in place (update_system_instruction)
+    rather than starting a fresh chat — the same approach telegram_bot.py
+    already uses — so a staff edit approved mid-conversation doesn't wipe a
+    member's in-flight chat history."""
     global model
     new_model = bot_core.build_model()
     model = new_model
     refreshed = 0
-    for session_id in list(sessions.keys()):
-        sessions[session_id] = model.start_chat()
+    for session in sessions.values():
+        session.update_system_instruction(model.system_instruction)
         refreshed += 1
-    logger.info(f"Model rebuilt. {refreshed} active session(s) refreshed with new knowledge.")
+    logger.info(f"Model rebuilt. {refreshed} active session(s) updated with new knowledge.")
 
 
 async def periodic_knowledge_sync():
@@ -205,11 +210,24 @@ class AgentRequest(BaseModel):
     staff_message: str
 
 
+class AgentApplyRequest(BaseModel):
+    proposal_id: str
+
+
+@app.get("/api/agent/actions")
+async def agent_actions_list():
+    return agent.list_actions()
+
+
 @app.post("/api/agent")
 async def agent_propose(req: AgentRequest):
     try:
         return agent.propose(req.staff_message)
     except Exception as e:
+        # agent.propose() already turns every model mistake into a clean
+        # {"action":"unsupported",...} shape internally — reaching this
+        # branch means an actual infra failure (all LLM providers down,
+        # a context builder hitting a real I/O error), not a model slip-up.
         logger.error(f"Agent propose failed: {e}")
         raise HTTPException(status_code=502, detail="הסוכן לא הצליח לנסח הצעה. נסה שוב.")
 
@@ -260,20 +278,24 @@ async def export_schedule():
 
 
 @app.post("/api/agent/apply")
-async def agent_apply(proposal: dict):
+async def agent_apply(req: AgentApplyRequest):
     try:
-        result = agent.apply(proposal)
+        result, needs_rebuild = agent.apply(req.proposal_id)
     except ValueError as e:
+        # An expired/replayed proposal id, or the action's own staleness
+        # check refusing because the underlying data moved since propose() —
+        # both are things to tell the staff member in Hebrew, not a 502.
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
         logger.error(f"Agent apply failed: {e}")
         raise HTTPException(status_code=502, detail="השינוי לא בוצע. נסה שוב.")
 
-    try:
-        rebuild_model()
-    except Exception as e:
-        logger.error(f"Rebuild failed after agent apply: {e}")
-        raise HTTPException(status_code=502, detail="נשמר, אך הבוט נכשל בטעינה מחדש. בדוק את הלוג.")
+    if needs_rebuild:
+        try:
+            rebuild_model()
+        except Exception as e:
+            logger.error(f"Rebuild failed after agent apply: {e}")
+            raise HTTPException(status_code=502, detail="נשמר, אך הבוט נכשל בטעינה מחדש. בדוק את הלוג.")
 
     return {"status": "ok", "result": result}
 
@@ -357,10 +379,13 @@ async def delete_notice(notice_id: str):
     return {"status": "ok"}
 
 
+# If a 5th action needs its own field, convert this to a Pydantic
+# discriminated union instead of adding another optional field.
 class ComplaintAction(BaseModel):
-    action: str  # "assign" | "handled" | "dismiss"
+    action: str  # "assign" | "handled" | "dismiss" | "edit"
     note: str | None = None
     handled_by: str | None = None
+    details: str | None = None
 
 
 @app.get("/api/complaints")
@@ -382,8 +407,13 @@ async def patch_complaint(row: int, body: ComplaintAction):
             sheets_write.update_complaint(row, resolution=body.note or "טופל", resolved_date=today)
         elif body.action == "dismiss":
             sheets_write.update_complaint(row, resolution=body.note or "לא פנייה אמיתית — נסגר", resolved_date=today)
+        elif body.action == "edit":
+            text = (body.details or "").strip()
+            if not text:
+                raise HTTPException(status_code=400, detail="details must not be empty for action=edit")
+            sheets_write.update_complaint(row, details=text)
         else:
-            raise HTTPException(status_code=400, detail="action must be assign, handled, or dismiss")
+            raise HTTPException(status_code=400, detail="action must be assign, handled, dismiss, or edit")
     except HTTPException:
         raise
     except Exception as e:

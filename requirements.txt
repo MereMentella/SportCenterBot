@@ -6,3 +6,4 @@ google-api-python-client==2.197.0
 python-telegram-bot[job-queue]==22.8
 fastapi==0.138.2
 uvicorn[standard]==0.49.0
+pytest==9.1.1  # dev-only: test_agent_actions.py, test_rule_bot.py

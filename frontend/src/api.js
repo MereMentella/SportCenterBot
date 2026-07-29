@@ -21,13 +21,15 @@ export const updateNotice = (id, patch) => request(`/notices/${id}`, { method: '
 export const deleteNotice = (id) => request(`/notices/${id}`, { method: 'DELETE' })
 
 export const getComplaints = () => request('/complaints')
-export const updateComplaint = (id, patch) => request(`/complaints/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
+export const updateComplaint = (row, patch) => request(`/complaints/${row}`, { method: 'PATCH', body: JSON.stringify(patch) })
+export const editComplaintDetails = (row, details) => updateComplaint(row, { action: 'edit', details })
 
 export const getSchedule = () => request('/schedule')
 export const saveSchedule = (schedule) => request('/schedule', { method: 'PUT', body: JSON.stringify(schedule) })
 export const publishSchedule = () => request('/schedule/publish', { method: 'POST' })
 
+export const getAgentActions = () => request('/agent/actions')
 export const proposeAgentChange = (staffMessage) =>
   request('/agent', { method: 'POST', body: JSON.stringify({ staff_message: staffMessage }) })
-export const applyAgentProposal = (proposal) =>
-  request('/agent/apply', { method: 'POST', body: JSON.stringify(proposal) })
+export const applyAgentProposal = (proposalId) =>
+  request('/agent/apply', { method: 'POST', body: JSON.stringify({ proposal_id: proposalId }) })

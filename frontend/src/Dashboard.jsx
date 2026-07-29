@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { RoleProvider } from './RoleContext'
+import { PendingProposalProvider } from './PendingProposalContext'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
 import AgentPanel from './components/AgentPanel'
@@ -21,28 +22,36 @@ const sections = {
 export default function Dashboard() {
   const [activeSection, setActiveSection] = useState('kb')
   const [agentOpen, setAgentOpen] = useState(true)
+  const [dataVersion, setDataVersion] = useState(0)
 
   const ActiveSection = sections[activeSection]
 
+  function handleApplied(section) {
+    if (section) setActiveSection(section)
+    setDataVersion((v) => v + 1)
+  }
+
   return (
     <RoleProvider>
-      <div
-        dir="rtl"
-        className="flex h-svh flex-col overflow-hidden bg-white text-[#033555]"
-      >
-        <Header />
-        <div className="flex flex-1 flex-row overflow-hidden">
-          <Sidebar activeSection={activeSection} onSelect={setActiveSection} navItems={navItems} />
-          <AgentPanel
-            open={agentOpen}
-            onToggle={() => setAgentOpen((v) => !v)}
-            onJumpToSection={setActiveSection}
-          />
-          <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
-            <ActiveSection />
+      <PendingProposalProvider onApplied={handleApplied}>
+        <div
+          dir="rtl"
+          className="flex h-svh flex-col overflow-hidden bg-white text-[#033555]"
+        >
+          <Header />
+          <div className="flex flex-1 flex-row overflow-hidden">
+            <Sidebar activeSection={activeSection} onSelect={setActiveSection} navItems={navItems} />
+            <AgentPanel
+              open={agentOpen}
+              onToggle={() => setAgentOpen((v) => !v)}
+              onJumpToSection={setActiveSection}
+            />
+            <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
+              <ActiveSection key={`${activeSection}-${dataVersion}`} />
+            </div>
           </div>
         </div>
-      </div>
+      </PendingProposalProvider>
     </RoleProvider>
   )
 }

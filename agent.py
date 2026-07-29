@@ -1,113 +1,204 @@
 """
 agent.py
 
-The staff "AI agent panel" backend: turns a free-text staff request into a
-structured, reviewable proposal (never applied directly), which the frontend
-shows as before/after for an explicit approve before anything is written.
+The staff "AI agent panel" backend. Turns a free-text staff request into a
+reviewable proposal (never applied directly) — the frontend renders it as an
+inline before/after suggestion at the exact spot the change would land, and
+only an explicit approve triggers apply().
 
-Reuses bot_core.judge_json — the same one-shot JSON call already used by the
-QA judge in run_tests.py — so this needs no new provider wiring.
+Two-stage prompting, both against agent_actions.ACTIONS (see that module's
+docstring for why the registry exists):
 
-Two target types for the demo: a special-instructions notice ("the tennis
-courts are closed for renovations"), and a KB price change matched against
-the *actual current* price items (never a free-form path the model invents),
-so a hallucinated target simply can't apply.
+  Stage A — router: staff message + today's date + one line per registered
+  action (id, Hebrew description, example). No context data. Picks an action
+  id, or returns "unsupported" immediately — costing one LLM call, not two,
+  for anything the system can't do.
+
+  Stage B — params: staff message + today's date + ONLY the context that one
+  action declares (agent_actions.Action.context) + that action's field
+  schema. Returns just the parameters.
+
+  This split matters because the Groq TPM budget is shared with the member
+  chat's /ask path — a single prompt carrying every action's schema AND every
+  context list at once is exactly the kind of oversized call that broke /ask
+  once already (two schedule files loaded at the same time). Keeping each
+  call scoped to one action keeps every call small regardless of how many
+  actions the registry grows to.
+
+The model never authors "before"/"after" — Action.preview() computes both
+from live data, so a proposal can never show a fabricated current state (the
+old single-prompt design did exactly that for notices). Dates and entity
+matches the model reasoned about land in that computed preview too, which
+doubles as the human-checkable validation layer before anything is applied.
+
+Approved proposals are opaque ids (_PENDING), never raw targets/values —
+apply() re-fetches the pending entry, hands it straight to the action's own
+apply(), which re-verifies identity itself (fingerprint/still-exists) before
+writing. The browser never gets to supply a target or a value directly.
 """
 
+import datetime
 import json
+import time
+import uuid
 
+import agent_actions
 import bot_core
-import kb_render
-import notices_render
 
-PROPOSE_PROMPT = """You are an assistant helping reception staff at an Israeli sports center manage their internal system through natural language. A staff member typed the following request in Hebrew:
+_ROUTER_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספורט בישראל. חבר/ת צוות הקליד/ה בעברית את הבקשה הבאה:
 
 "{staff_message}"
 
-Decide what kind of change this is, and respond with ONLY a JSON object (no markdown, no explanation outside the JSON) in exactly one of these three shapes:
+היום: {today}
 
-1. If it's a special/temporary notice or override to post (e.g. a facility closed, an emergency instruction, a temporary policy change):
-{{"target": "notice", "text": "<the notice text in Hebrew, written as a complete clear sentence for staff and the bot>", "priority": "high" or "normal", "before": "<one short line: what's currently posted, or 'אין הודעה פעילה כרגע'>", "after": "<one short line: what will be posted>"}}
+בחר/י את הפעולה המתאימה ביותר מתוך הרשימה הבאה (מזהה — תיאור — דוגמה), והשב/י אך ורק ב-JSON יחיד, ללא הסבר נוסף:
 
-2. If it's a request to change a specific price that matches one of these EXISTING price items (you must match to one of these exactly by index, never invent a new one):
-{items_json}
-Respond: {{"target": "kb_price", "item_index": <int index from the list above>, "new_price": "<new price as digits only, e.g. '200'>", "new_discounted": "<new discounted price as digits only, or null to leave unchanged>", "before": "<current label and price>", "after": "<label and new price>"}}
+{catalog}
 
-3. If the request doesn't clearly match either (too vague, asks for something else entirely, or you can't confidently match a price item):
-{{"target": "unsupported", "reason": "<short explanation in Hebrew of why, or what's needed to clarify>"}}
+אם אף פעולה לא מתאימה בבירור (בקשה מעורפלת, לא קשורה למערכת, או חסר מידע לזהות פעולה), השב/י:
+{{"action": "unsupported", "reason": "<הסבר קצר בעברית>"}}
 
-Only ever return one JSON object, nothing else."""
+אחרת השב/י:
+{{"action": "<אחד המזהים למעלה, בדיוק כפי שכתוב>"}}
+
+רק אובייקט JSON אחד, שום דבר אחר."""
+
+_PARAMS_PROMPT = """חבר/ת צוות הקליד/ה: "{staff_message}"
+
+היום: {today}
+
+זיהית שזו בקשת "{action_id}" ({action_description}). המידע האמיתי והעדכני הרלוונטי:
+
+{context_block}
+
+מלא/י את השדות הבאים כ-JSON יחיד, בהתבסס אך ורק על המידע האמיתי למעלה (בחר/י אינדקסים רק מהרשימה שהוצגה, לעולם אל תמציא/י אינדקס):
+
+{fields_block}
+
+השב/י אך ורק ב-JSON עם השדות למעלה (בדיוק באותם שמות), ללא הסבר נוסף. אם לא ניתן למלא בביטחון, השב/י:
+{{"action": "unsupported", "reason": "<הסבר קצר בעברית>"}}"""
+
+_PENDING = {}
+_PENDING_TTL_SECONDS = 900
+_PENDING_MAX = 50
 
 
-def _flatten_price_items():
-    """Every price item across the whole KB, in a stable order, so the model
-    can pick one by index instead of describing a path it might get wrong."""
-    kb = kb_render.load_kb()
-    items = []
-    for t_idx, topic in enumerate(kb["topics"]):
-        for s_idx, section in enumerate(topic["sections"]):
-            for i_idx, item in enumerate(section["items"]):
-                if item.get("type") == "price":
-                    items.append({
-                        "index": len(items),
-                        "topic": topic["title"],
-                        "section": " ".join(section.get("headers", [])) or "כללי",
-                        "label": item["label"],
-                        "price": item["price"],
-                        "discounted": item.get("discounted"),
-                        "_topic_idx": t_idx,
-                        "_section_idx": s_idx,
-                        "_item_idx": i_idx,
-                    })
-    return items
+def _today_str():
+    today = datetime.date.today()
+    day = bot_core._HEBREW_WEEKDAYS[today.weekday()]
+    return f"יום {day}, {today.day:02d}.{today.month:02d}.{today.year}"
+
+
+def _render_catalog():
+    lines = []
+    for a in agent_actions.ACTIONS.values():
+        example = a.examples[0] if a.examples else ""
+        lines.append(f'{a.id} — {a.description} — לדוגמה: "{example}"')
+    return "\n".join(lines)
+
+
+def _render_fields(fields):
+    lines = []
+    for name, typ, required, hint in fields:
+        req = "חובה" if required else "אופציונלי"
+        lines.append(f'- "{name}" ({typ}, {req}): {hint}')
+    return "\n".join(lines) if lines else "(אין שדות נוספים)"
+
+
+def _unsupported(reason):
+    return {"action": "unsupported", "reason": reason or "לא ניתן היה לזהות את הבקשה."}
+
+
+def _evict_expired():
+    now = time.time()
+    expired = [pid for pid, entry in _PENDING.items() if now - entry["created_at"] > _PENDING_TTL_SECONDS]
+    for pid in expired:
+        _PENDING.pop(pid, None)
+
+
+def _store_pending(action_id, resolved):
+    _evict_expired()
+    if len(_PENDING) >= _PENDING_MAX:
+        oldest_id = min(_PENDING, key=lambda pid: _PENDING[pid]["created_at"])
+        _PENDING.pop(oldest_id, None)
+    proposal_id = uuid.uuid4().hex
+    _PENDING[proposal_id] = {"action_id": action_id, "resolved": resolved, "created_at": time.time()}
+    return proposal_id
+
+
+def list_actions():
+    return agent_actions.public_catalog()
 
 
 def propose(staff_message):
-    price_items = _flatten_price_items()
-    public_items = [
-        {k: v for k, v in item.items() if not k.startswith("_")}
-        for item in price_items
-    ]
-    prompt = PROPOSE_PROMPT.format(
-        staff_message=staff_message,
-        items_json=json.dumps(public_items, ensure_ascii=False),
-    )
-    raw = bot_core.judge_json(prompt)
-    proposal = json.loads(raw)
+    """Two-stage propose: route to an action, then fill its parameters.
+    Any model mistake anywhere in this pipeline (bad JSON, unknown action,
+    failed validation) returns the same clean {"action":"unsupported",...}
+    shape — never raises, so the caller (app.py) never has to turn a model
+    slip-up into a 502."""
+    today = _today_str()
 
-    if proposal.get("target") == "kb_price":
-        idx = proposal.get("item_index")
-        if idx is None or not (0 <= idx < len(price_items)):
-            return {"target": "unsupported", "reason": "המודל בחר פריט מחיר לא תקין."}
-        proposal["_match"] = price_items[idx]
+    router_prompt = _ROUTER_PROMPT.format(staff_message=staff_message, today=today, catalog=_render_catalog())
+    try:
+        routed = json.loads(bot_core.judge_json(router_prompt))
+    except (ValueError, TypeError):
+        return _unsupported("לא הצלחתי להבין את הבקשה. נסה לנסח אותה מחדש.")
 
-    return proposal
+    action_id = routed.get("action")
+    if action_id == "unsupported" or action_id not in agent_actions.ACTIONS:
+        return _unsupported(routed.get("reason"))
+
+    action = agent_actions.ACTIONS[action_id]
+    ctx = action.build_context(staff_message)
+
+    if action.fields:
+        params_prompt = _PARAMS_PROMPT.format(
+            staff_message=staff_message,
+            today=today,
+            action_id=action.id,
+            action_description=action.description,
+            context_block=action.render_context(ctx),
+            fields_block=_render_fields(action.fields),
+        )
+        try:
+            params = json.loads(bot_core.judge_json(params_prompt))
+        except (ValueError, TypeError):
+            return _unsupported("לא הצלחתי לנסח את הפרטים לפעולה הזו. נסה שוב.")
+        if params.get("action") == "unsupported":
+            return _unsupported(params.get("reason"))
+    else:
+        params = {}
+
+    try:
+        resolved = action.validate(params, ctx)
+        preview = action.preview(resolved, ctx)
+    except agent_actions.AgentValidationError as e:
+        return _unsupported(str(e))
+
+    proposal_id = _store_pending(action.id, resolved)
+    return {
+        "proposal_id": proposal_id,
+        "action": action.id,
+        "label": action.label,
+        "section": action.section,
+        "anchor": preview.get("anchor"),
+        "before": preview["before"],
+        "after": preview["after"],
+        "warnings": preview.get("warnings", []),
+        "destructive": action.destructive,
+    }
 
 
-def apply(proposal):
-    """Executes an already-approved proposal (as returned by propose(), with
-    the internal _match field intact for kb_price). Returns the same
-    follow-up any KB/notice write needs, left to the caller (app.py) so
-    model-rebuild error handling stays in one place."""
-    target = proposal.get("target")
+def apply(proposal_id):
+    """Executes an already-approved proposal by its opaque id. Raises
+    ValueError (→ 400 in app.py) for anything the staff member should be
+    told in Hebrew: an expired/replayed id, or the action's own apply()
+    refusing because the underlying data moved since propose()."""
+    _evict_expired()
+    entry = _PENDING.pop(proposal_id, None)
+    if entry is None:
+        raise ValueError("ההצעה פגה או כבר בוצעה. נסח את הבקשה מחדש.")
 
-    if target == "notice":
-        notices = notices_render.load_notices()
-        notice = notices_render.new_notice(proposal["text"], proposal.get("priority", "normal"), True)
-        notices.append(notice)
-        notices_render.save_notices(notices)
-        notices_render.render_special_instructions()
-        return notice
-
-    if target == "kb_price":
-        match = proposal["_match"]
-        kb = kb_render.load_kb()
-        item = kb["topics"][match["_topic_idx"]]["sections"][match["_section_idx"]]["items"][match["_item_idx"]]
-        item["price"] = proposal["new_price"]
-        if proposal.get("new_discounted"):
-            item["discounted"] = proposal["new_discounted"]
-        kb_render.save_kb(kb)
-        kb_render.render_all(kb=kb)
-        return item
-
-    raise ValueError(f"Cannot apply proposal with target={target!r}")
+    action = agent_actions.ACTIONS[entry["action_id"]]
+    result = action.apply(entry["resolved"])
+    return result, action.needs_rebuild

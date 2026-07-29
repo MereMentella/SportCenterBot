@@ -1,10 +1,37 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getKb, saveKb } from '../../api'
+import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
+import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
 
-function ItemEditor({ item, onChange }) {
+function ItemSuggestion({ suggestion }) {
+  const ref = useRef(null)
+  useEffect(() => {
+    scrollToAnchor(ref.current)
+    // Only re-scroll when a new suggestion actually appears — the object
+    // itself is recreated every render, so key off its presence, not identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(suggestion)])
+
+  return (
+    <div ref={ref} className="rounded-lg px-2.5 py-2" style={{ background: SUGGESTION_BG }}>
+      <div className="text-[12.5px]"><SuggestionDiff before={suggestion.before} after={suggestion.after} /></div>
+      <SuggestionControls
+        warnings={suggestion.warnings}
+        destructive={suggestion.destructive}
+        status={suggestion.status}
+        error={suggestion.error}
+        onApprove={suggestion.onApprove}
+        onReject={suggestion.onReject}
+      />
+    </div>
+  )
+}
+
+function ItemEditor({ item, onChange, suggestion }) {
+  let row
   if (item.type === 'hours') {
-    return (
-      <div className="flex items-center gap-2 border-b border-[#F0F6FB] py-2 text-[13.5px] last:border-0">
+    row = (
+      <div className="flex items-center gap-2 py-2 text-[13.5px]">
         <input
           className="w-32 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[#5b7b8f]"
           value={item.label}
@@ -18,10 +45,9 @@ function ItemEditor({ item, onChange }) {
         />
       </div>
     )
-  }
-  if (item.type === 'price') {
-    return (
-      <div className="flex items-center gap-2 border-b border-[#F0F6FB] py-2 text-[13.5px] last:border-0">
+  } else if (item.type === 'price') {
+    row = (
+      <div className="flex items-center gap-2 py-2 text-[13.5px]">
         <input
           className="flex-1 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[#5b7b8f]"
           value={item.label}
@@ -46,34 +72,95 @@ function ItemEditor({ item, onChange }) {
         )}
       </div>
     )
+  } else {
+    row = (
+      <div className="flex gap-2 py-2 text-[13.5px] leading-relaxed">
+        <span className="mt-1 font-extrabold text-[#21C2F8]">·</span>
+        <textarea
+          className="min-h-9 flex-1 resize-y rounded-lg border border-[#DFEBFA] px-2 py-1.5"
+          value={item.text}
+          onChange={(e) => onChange({ ...item, text: e.target.value })}
+        />
+      </div>
+    )
+  }
+
+  if (!suggestion) {
+    return <div className="border-b border-[#F0F6FB] last:border-0">{row}</div>
   }
   return (
-    <div className="flex gap-2 border-b border-[#F0F6FB] py-2 text-[13.5px] leading-relaxed last:border-0">
-      <span className="mt-1 font-extrabold text-[#21C2F8]">·</span>
-      <textarea
-        className="min-h-9 flex-1 resize-y rounded-lg border border-[#DFEBFA] px-2 py-1.5"
-        value={item.text}
-        onChange={(e) => onChange({ ...item, text: e.target.value })}
-      />
+    <div
+      className="rounded-lg border-b border-[#F0F6FB] last:border-0"
+      style={{ outline: `2px solid ${SUGGESTION_BORDER}`, outlineOffset: 2 }}
+    >
+      {row}
+      <ItemSuggestion suggestion={suggestion} />
     </div>
   )
 }
 
-function SectionCard({ section, onItemChange }) {
+function NewItemSuggestion({ proposal, pending }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div
+      ref={ref}
+      className="mt-1 rounded-lg border border-dashed px-2.5 py-2"
+      style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}
+    >
+      <div className="text-[12.5px] font-bold" style={{ color: SUGGESTION_COLOR }}>{proposal.after}</div>
+      <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+    </div>
+  )
+}
+
+function SectionCard({ section, sectionIdx, topicIdx, onItemChange, proposal, pending }) {
   const heading = section.headers && section.headers.length > 0 ? section.headers.join(' ') : 'כללי'
+  // kb_price_set / kb_hours_set / kb_text_set / kb_item_delete all anchor on
+  // an existing item with the same {topic_idx, section_idx, item_idx} shape.
+  const anchor = proposal?.anchor
+  const isNewItemHere =
+    anchor?.kind === 'kb_item_new' && anchor.topic_idx === topicIdx && anchor.section_idx === sectionIdx
+
   return (
     <div className="rounded-2xl border border-[#DFEBFA] bg-white p-5">
       <div className="mb-3 text-[15px] font-bold">{heading}</div>
-      {section.items.map((item, i) => (
-        <ItemEditor key={i} item={item} onChange={(next) => onItemChange(i, next)} />
-      ))}
+      {section.items.map((item, i) => {
+        const isAnchored =
+          anchor?.kind === 'kb_item' &&
+          anchor.topic_idx === topicIdx &&
+          anchor.section_idx === sectionIdx &&
+          anchor.item_idx === i
+        return (
+          <ItemEditor
+            key={i}
+            item={item}
+            onChange={(next) => onItemChange(i, next)}
+            suggestion={
+              isAnchored
+                ? {
+                    before: proposal.before,
+                    after: proposal.after,
+                    warnings: proposal.warnings,
+                    destructive: proposal.destructive,
+                    ...pending,
+                  }
+                : null
+            }
+          />
+        )
+      })}
+      {isNewItemHere && <NewItemSuggestion proposal={proposal} pending={pending} />}
     </div>
   )
 }
 
 export default function KnowledgeBase() {
+  const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const [kb, setKb] = useState(null)
-  const [activeTopic, setActiveTopic] = useState(0)
+  const [activeTopic, setActiveTopic] = useState(
+    ['kb_item', 'kb_item_new'].includes(proposal?.anchor?.kind) ? proposal.anchor.topic_idx : 0
+  )
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
@@ -85,6 +172,16 @@ export default function KnowledgeBase() {
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
+
+  // If a KB proposal arrives while this section is already mounted (no
+  // remount), jump to its topic tab too.
+  useEffect(() => {
+    if (['kb_item', 'kb_item_new'].includes(proposal?.anchor?.kind)) {
+      setActiveTopic(proposal.anchor.topic_idx)
+    }
+  }, [proposal])
+
+  const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
   if (loading) return <div className="text-[13.5px] text-[#5b7b8f]">טוען מאגר ידע...</div>
   if (error) return <div className="text-[13.5px] text-[#C6431E]">שגיאה בטעינת המאגר: {error}</div>
@@ -157,7 +254,11 @@ export default function KnowledgeBase() {
           <SectionCard
             key={sIdx}
             section={section}
+            sectionIdx={sIdx}
+            topicIdx={activeTopic}
             onItemChange={(iIdx, next) => updateItem(sIdx, iIdx, next)}
+            proposal={proposal}
+            pending={pending}
           />
         ))}
       </div>

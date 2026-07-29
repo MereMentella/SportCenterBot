@@ -1,16 +1,18 @@
-import { useState } from 'react'
-import { applyAgentProposal, proposeAgentChange } from '../api'
-
-const TARGET_LABEL = { notice: 'הודעות מיוחדות', kb_price: 'מאגר ידע' }
-const TARGET_SECTION = { notice: 'special', kb_price: 'kb' }
+import { useEffect, useState } from 'react'
+import { getAgentActions, proposeAgentChange } from '../api'
+import { usePendingProposal } from '../PendingProposalContext'
+import { SUGGESTION_COLOR } from './SuggestionControls'
 
 export default function AgentPanel({ open, onToggle, onJumpToSection }) {
   const [history, setHistory] = useState([])
-  const [proposal, setProposal] = useState(null)
-  const [status, setStatus] = useState(null) // null | 'applying' | 'applied' | 'cancelled' | 'error'
-  const [error, setError] = useState(null)
   const [input, setInput] = useState('')
-  const [thinking, setThinking] = useState(false)
+  const [stage, setStage] = useState(null) // null | 'routing' | 'drafting'
+  const [actions, setActions] = useState([])
+  const { proposal, status, error, propose } = usePendingProposal()
+
+  useEffect(() => {
+    getAgentActions().then(setActions).catch(() => {})
+  }, [])
 
   if (!open) {
     return (
@@ -28,44 +30,40 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
     )
   }
 
-  async function handleSend() {
-    const message = input.trim()
-    if (!message || thinking) return
+  async function handleSend(text) {
+    const message = (text ?? input).trim()
+    if (!message || stage) return
     setInput('')
     setHistory((h) => [...h, { role: 'staff', text: message }])
-    setProposal(null)
-    setStatus(null)
-    setError(null)
-    setThinking(true)
+    setStage('routing')
     try {
+      // Two visible beats: routing to an action, then drafting its params —
+      // the two real LLM calls propose() makes under the hood, surfaced so
+      // the extra latency reads as work rather than lag.
+      const routingTimer = setTimeout(() => setStage('drafting'), 700)
       const result = await proposeAgentChange(message)
-      if (result.target === 'unsupported') {
+      clearTimeout(routingTimer)
+
+      if (result.action === 'unsupported') {
         setHistory((h) => [...h, { role: 'agent', text: result.reason || 'לא הבנתי את הבקשה, אפשר לנסח מחדש?' }])
       } else {
-        setHistory((h) => [...h, { role: 'agent', text: 'הנה השינוי המוצע:' }])
-        setProposal(result)
+        setHistory((h) => [...h, { role: 'agent', text: `הצעה מוכנה — ${result.label}`, proposalId: result.proposal_id }])
+        propose(result)
+        // The moment a proposal is ready, jump the content pane to where it
+        // will land — the approve/reject controls live there, not here.
+        onJumpToSection(result.section)
       }
     } catch (e) {
       setHistory((h) => [...h, { role: 'agent', text: `שגיאה: ${e.message}` }])
     } finally {
-      setThinking(false)
+      setStage(null)
     }
   }
 
-  async function handleApprove() {
-    setStatus('applying')
-    try {
-      await applyAgentProposal(proposal)
-      setStatus('applied')
-    } catch (e) {
-      setError(e.message)
-      setStatus('error')
-    }
-  }
-
-  function handleCancel() {
-    setStatus('cancelled')
-  }
+  const groupedActions = actions.reduce((acc, a) => {
+    ;(acc[a.label] ??= []).push(a)
+    return acc
+  }, {})
 
   return (
     <div className="flex h-full w-[380px] shrink-0 flex-col border-s border-[#DFEBFA] bg-[#F5FAFE]">
@@ -89,8 +87,24 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4.5">
         {history.length === 0 && (
-          <div className="text-[12.5px] text-[#8FB7D6]">
-            לדוגמה: "תכתוב הודעה שהבריכה סגורה היום לתחזוקה" או "תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל"
+          <div className="flex flex-col gap-2.5">
+            <div className="text-[12.5px] text-[#8FB7D6]">אפשר לכתוב בקשה חופשית, או לבחור דוגמה:</div>
+            {Object.entries(groupedActions).map(([label, group]) => (
+              <div key={label}>
+                <div className="mb-1 text-[10.5px] font-bold uppercase tracking-wide text-[#8FB7D6]">{label}</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {group.flatMap((a) => a.examples).map((ex, i) => (
+                    <button
+                      key={i}
+                      onClick={() => handleSend(ex)}
+                      className="rounded-full border border-[#DFEBFA] bg-white px-3 py-1.5 text-[12px] text-[#3E87B7] hover:bg-[#DFEBFA]"
+                    >
+                      {ex}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
         )}
         {history.map((m, i) =>
@@ -104,15 +118,20 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
             </div>
           )
         )}
-        {thinking && <div className="self-start text-[12.5px] text-[#8FB7D6]">חושב...</div>}
+        {stage && (
+          <div className="self-start text-[12.5px] text-[#8FB7D6]">
+            {stage === 'routing' ? 'מנתח את הבקשה…' : 'מנסח את השינוי…'}
+          </div>
+        )}
 
         {proposal && (
-          <div className="overflow-hidden rounded-xl border border-[#21C2F8] bg-white">
+          <div className="overflow-hidden rounded-xl border" style={{ borderColor: SUGGESTION_COLOR }}>
             <button
-              onClick={() => onJumpToSection(TARGET_SECTION[proposal.target])}
-              className="block w-full bg-[#DFEBFA] px-3.5 py-2 text-right text-[11.5px] font-bold text-[#033555] hover:bg-[#c9e0f6]"
+              onClick={() => onJumpToSection(proposal.section)}
+              className="block w-full px-3.5 py-2 text-right text-[11.5px] font-bold text-[#033555] hover:opacity-90"
+              style={{ background: '#F3F0FF' }}
             >
-              משפיע על: {TARGET_LABEL[proposal.target]} ‹
+              משפיע על: {proposal.label} ‹
             </button>
             <div className="flex flex-col gap-2 p-3.5">
               <div>
@@ -123,27 +142,9 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
                 <div className="mb-0.5 text-[10.5px] font-bold text-[#3E87B7]">אחרי</div>
                 <div className="text-[13px] font-bold text-[#033555]">{proposal.after}</div>
               </div>
-
-              {status === null && (
-                <div className="mt-1.5 flex gap-2">
-                  <button
-                    onClick={handleApprove}
-                    className="flex-1 rounded-lg bg-[#21C2F8] py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#0fb3ea]"
-                  >
-                    אישור ועדכון
-                  </button>
-                  <button
-                    onClick={handleCancel}
-                    className="flex-1 rounded-lg border border-[#DFEBFA] bg-white py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#F5FAFE]"
-                  >
-                    ביטול
-                  </button>
-                </div>
-              )}
-              {status === 'applying' && <div className="mt-1 text-[12.5px] text-[#3E87B7]">מעדכן...</div>}
-              {status === 'applied' && <div className="mt-1 text-[12.5px] font-bold text-[#1f8a44]">✓ העדכון בוצע במאגר</div>}
-              {status === 'cancelled' && <div className="mt-1 text-[12.5px] font-bold text-[#8a5b1f]">השינוי בוטל, לא נשמר</div>}
-              {status === 'error' && <div className="mt-1 text-[12.5px] font-bold text-[#C6431E]">שגיאה: {error}</div>}
+              <div className="text-[11.5px] text-[#8FB7D6]">
+                {status === 'applying' ? 'מעדכן…' : status === 'error' ? `שגיאה: ${error}` : 'האישור נמצא במיקום השינוי, בעמוד'}
+              </div>
             </div>
           </div>
         )}
@@ -159,8 +160,8 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
           className="h-10 flex-1 rounded-lg border border-[#DFEBFA] bg-white px-3 text-[13px] text-[#033555] outline-none"
         />
         <button
-          onClick={handleSend}
-          disabled={thinking}
+          onClick={() => handleSend()}
+          disabled={!!stage}
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#033555] text-white hover:bg-[#0a4a70] disabled:opacity-50"
         >
           ←

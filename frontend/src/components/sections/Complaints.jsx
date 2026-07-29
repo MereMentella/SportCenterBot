@@ -1,8 +1,99 @@
-import { useEffect, useState } from 'react'
-import { getComplaints, updateComplaint } from '../../api'
+import { useEffect, useRef, useState } from 'react'
+import { getComplaints, updateComplaint, editComplaintDetails } from '../../api'
 import { useRole } from '../../RoleContext'
+import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
+import SuggestionControls, { SuggestionDiff, SUGGESTION_BG } from '../SuggestionControls'
 
 const TOPIC_COLOR = { 'בריכה': '#21C2F8', 'חד"כ': '#F2994A', 'אחר': '#8FB7D6' }
+
+function ComplaintSuggestion({ proposal, pending }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div ref={ref} className="col-span-6 rounded-lg px-3 py-2.5" style={{ background: SUGGESTION_BG }}>
+      <div className="text-[12.5px]"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
+      <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+    </div>
+  )
+}
+
+function Chevron({ open }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      className="h-3 w-3 shrink-0 text-[#8FB7D6] transition-transform duration-150"
+      style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M6 3l5 5-5 5" />
+    </svg>
+  )
+}
+
+function MetaField({ label, value }) {
+  return (
+    <div>
+      <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#8FB7D6]">{label}</div>
+      <div className="text-[12.5px] text-[#033555]">{value || '—'}</div>
+    </div>
+  )
+}
+
+function ComplaintDetailsPanel({ complaint, isManager, onClose, onSaved, onError }) {
+  const [draft, setDraft] = useState(complaint.details)
+  const [saving, setSaving] = useState(false)
+  const dirty = draft.trim() !== '' && draft !== complaint.details
+
+  async function handleSave() {
+    setSaving(true)
+    try {
+      await editComplaintDetails(complaint.row, draft.trim())
+      onSaved()
+    } catch (e) {
+      onError(e.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="col-span-6 rounded-xl border border-[#21C2F8] bg-[#F5FAFE] p-4">
+      <div className="mb-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-5">
+        <MetaField label="מס' לקוח" value={complaint.customer_id} />
+        <MetaField label="תאריך פנייה" value={complaint.date_raised} />
+        <MetaField label="נרשם ע״י" value={complaint.logged_by} />
+        <MetaField label="הועבר לטיפול" value={complaint.assigned_date} />
+        <MetaField label="טופל ע״י" value={complaint.handled_by} />
+      </div>
+      <textarea
+        className="min-h-24 w-full resize-y whitespace-pre-wrap break-words rounded-lg border border-[#DFEBFA] bg-white px-3 py-2 text-[13px] leading-relaxed text-[#033555] focus:border-[#21C2F8] focus:outline-none disabled:bg-[#FBFDFF] disabled:text-[#5b7b8f]"
+        value={draft}
+        readOnly={!isManager}
+        disabled={!isManager}
+        onChange={(e) => setDraft(e.target.value)}
+        rows={4}
+      />
+      <div className="mt-2.5 flex gap-2">
+        {isManager && (
+          <button
+            disabled={!dirty || saving}
+            onClick={handleSave}
+            className="rounded-lg bg-[#033555] px-3.5 py-1.5 text-[12px] font-bold text-white disabled:opacity-40"
+          >
+            {saving ? 'שומר…' : 'שמור פירוט'}
+          </button>
+        )}
+        <button onClick={onClose} className="rounded-lg px-3.5 py-1.5 text-[12px] font-bold text-[#5b7b8f] hover:text-[#3E87B7]">
+          סגור
+        </button>
+      </div>
+    </div>
+  )
+}
 
 function TriageActions({ complaint, onAction }) {
   const [busy, setBusy] = useState(false)
@@ -48,9 +139,12 @@ function TriageActions({ complaint, onAction }) {
 
 export default function Complaints() {
   const { role } = useRole()
+  const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const [complaints, setComplaints] = useState(null)
   const [error, setError] = useState(null)
   const [openOnly, setOpenOnly] = useState(true)
+  const [expandedRow, setExpandedRow] = useState(null)
+  const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
   function refresh() {
     getComplaints()
@@ -100,45 +194,71 @@ export default function Complaints() {
             <div>שם</div>
             <div>טלפון</div>
             <div>תחום</div>
-            <div>פרטים</div>
+            <div>פירוט</div>
             <div>סטטוס</div>
             <div>פעולות</div>
           </div>
-          {visible.map((c) => (
-            <div
-              key={c.row}
-              className="grid items-center gap-2 border-t border-[#F0F6FB] px-4.5 py-3.5 text-[13px] hover:bg-[#FBFDFF]"
-              style={{ gridTemplateColumns: '110px 110px 80px 1fr 130px 220px' }}
-            >
-              <div className="font-semibold">{c.customer_name || '—'}</div>
-              <div className="text-[#5b7b8f]">{c.customer_phone || '—'}</div>
-              <div className="flex items-center gap-1.5">
-                <span className="h-1.75 w-1.75 rounded-full" style={{ background: TOPIC_COLOR[c.topic] || '#8FB7D6' }} />
-                {c.topic || 'אחר'}
-              </div>
-              <div className="truncate text-[#5b7b8f]" title={c.details}>{c.details}</div>
-              <div>
-                {c.resolution ? (
-                  <span className="rounded-full bg-[#E7F9EE] px-2.5 py-0.5 text-[11.5px] font-bold text-[#1B7A43]">
-                    טופל ({c.resolved_date})
-                  </span>
-                ) : (
-                  <span className="rounded-full bg-[#FDEDE9] px-2.5 py-0.5 text-[11.5px] font-bold text-[#C6431E]">
-                    פתוח
-                  </span>
+          {visible.map((c) => {
+            const isExpanded = expandedRow === c.row
+            return (
+              <div
+                key={c.row}
+                className="grid items-center gap-2 border-t border-[#F0F6FB] px-4.5 py-3.5 text-[13px] hover:bg-[#FBFDFF]"
+                style={{ gridTemplateColumns: '110px 110px 80px 1fr 130px 220px' }}
+              >
+                <div className="font-semibold">{c.customer_name || '—'}</div>
+                <div className="text-[#5b7b8f]">{c.customer_phone || '—'}</div>
+                <div className="flex items-center gap-1.5">
+                  <span className="h-1.75 w-1.75 rounded-full" style={{ background: TOPIC_COLOR[c.topic] || '#8FB7D6' }} />
+                  {c.topic || 'אחר'}
+                </div>
+                <button
+                  type="button"
+                  title={c.details}
+                  onClick={() => setExpandedRow(isExpanded ? null : c.row)}
+                  className="flex min-w-0 items-center gap-1.5 truncate text-right text-[#5b7b8f] hover:text-[#3E87B7]"
+                >
+                  <Chevron open={isExpanded} />
+                  <span className="truncate">{c.details}</span>
+                </button>
+                <div>
+                  {c.resolution ? (
+                    <span className="rounded-full bg-[#E7F9EE] px-2.5 py-0.5 text-[11.5px] font-bold text-[#1B7A43]">
+                      טופל ({c.resolved_date})
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-[#FDEDE9] px-2.5 py-0.5 text-[11.5px] font-bold text-[#C6431E]">
+                      פתוח
+                    </span>
+                  )}
+                </div>
+                <div>
+                  {c.resolution ? (
+                    <span className="text-[12px] text-[#5b7b8f]">{c.resolution}</span>
+                  ) : role === 'manager' ? (
+                    <TriageActions complaint={c} onAction={handleAction} />
+                  ) : (
+                    <span className="text-[12px] text-[#5b7b8f]">ממתין לטיפול מנהל</span>
+                  )}
+                </div>
+                {isExpanded && (
+                  <ComplaintDetailsPanel
+                    complaint={c}
+                    isManager={role === 'manager'}
+                    onClose={() => setExpandedRow(null)}
+                    onSaved={() => {
+                      refresh()
+                      setExpandedRow(null)
+                    }}
+                    onError={setError}
+                  />
+                )}
+                {proposal?.anchor?.kind === 'complaint' && proposal.anchor.row === c.row && (
+                  <ComplaintSuggestion proposal={proposal} pending={pending} />
                 )}
               </div>
-              <div>
-                {c.resolution ? (
-                  <span className="text-[12px] text-[#5b7b8f]">{c.resolution}</span>
-                ) : role === 'manager' ? (
-                  <TriageActions complaint={c} onAction={handleAction} />
-                ) : (
-                  <span className="text-[12px] text-[#5b7b8f]">ממתין לטיפול מנהל</span>
-                )}
-              </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

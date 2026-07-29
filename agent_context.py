@@ -1,0 +1,233 @@
+"""
+agent_context.py
+
+Read-only context builders for the AI agent action registry (agent_actions.py).
+Each builder returns a small, stable-indexed view of live data so a stage-B
+LLM call can reference an item by index instead of describing a path it might
+get wrong. Indices are GLOBAL within one builder call and never renumbered —
+a caller that shortlists a subset (shortlist()) also gets back the set of
+indices that subset drew from, so validation can check "was this index
+actually shown to the model" rather than merely "is this index in range".
+
+Deliberately read-only: nothing here writes to disk or to Sheets. Kept
+separate from agent_actions.py so the registry stays about *what an action
+does*, not how to look up the data it acts on.
+"""
+
+import re
+
+import bot_core
+import kb_render
+import notices_render
+import schedule_render
+import sheets_write
+
+_TOKEN_RE = re.compile(r"[\w']+", re.UNICODE)
+_NIQQUD_RE = re.compile(r"[֑-ׇ]")
+
+
+# ---------- Knowledge base ----------
+
+def kb_items(kind=None):
+    """Every KB item across the whole tree, flat, in a stable order. `kind`
+    filters to one of "price"/"hours"/"text"; None returns all kinds."""
+    kb = kb_render.load_kb()
+    items = []
+    for t_idx, topic in enumerate(kb["topics"]):
+        for s_idx, section in enumerate(topic["sections"]):
+            for i_idx, item in enumerate(section["items"]):
+                item_kind = item.get("type", "text")
+                if kind is not None and item_kind != kind:
+                    continue
+                items.append({
+                    "index": len(items),
+                    "topic": topic["title"],
+                    "section": " ".join(section.get("headers", [])) or "כללי",
+                    "kind": item_kind,
+                    "label": item.get("label"),
+                    "text": item.get("text"),
+                    "price": item.get("price"),
+                    "discounted": item.get("discounted"),
+                    "value": item.get("value"),
+                    "fingerprint": kb_render.render_item(item),
+                    "_topic_idx": t_idx,
+                    "_section_idx": s_idx,
+                    "_item_idx": i_idx,
+                })
+    return items
+
+
+def kb_sections():
+    """Every (topic, section) pair with its headers, for actions that need to
+    pick a destination (kb_text_add) — far cheaper than sending every item
+    body just to choose where a new line goes."""
+    kb = kb_render.load_kb()
+    out = []
+    for t_idx, topic in enumerate(kb["topics"]):
+        for s_idx, section in enumerate(topic["sections"]):
+            out.append({
+                "index": len(out),
+                "topic": topic["title"],
+                "headers": section.get("headers", []),
+                "_topic_idx": t_idx,
+                "_section_idx": s_idx,
+            })
+    return out
+
+
+def render_kb_lines(items):
+    lines = []
+    for it in items:
+        if it["kind"] == "price":
+            val = f'{it["price"]} ש"ח'
+            if it.get("discounted"):
+                val += f' (הנחה: {it["discounted"]} ש"ח)'
+        elif it["kind"] == "hours":
+            val = it["value"]
+        else:
+            val = it["text"]
+        label = f'{it["label"]}: ' if it.get("label") else ""
+        lines.append(f'{it["index"]} | {it["topic"]} | {it["section"]} | {label}{val}')
+    return "\n".join(lines) if lines else "(אין פריטים)"
+
+
+def render_kb_section_lines(sections):
+    return "\n".join(
+        f'{s["index"]} | {s["topic"]} | {" / ".join(s["headers"]) or "כללי"}'
+        for s in sections
+    ) or "(אין סעיפים)"
+
+
+def fingerprint_kb_item(item):
+    return item["fingerprint"]
+
+
+# ---------- Notices ----------
+
+def notices():
+    raw = notices_render.load_notices()
+    return [
+        {"index": i, "id": n["id"], "active": n["active"], "priority": n["priority"], "text": n["text"]}
+        for i, n in enumerate(raw)
+    ]
+
+
+def render_notice_lines(items):
+    if not items:
+        return "(אין הודעות כרגע)"
+    return "\n".join(
+        f'{n["index"]} | {"פעיל" if n["active"] else "לא פעיל"} | {n["priority"]} | {n["text"]}'
+        for n in items
+    )
+
+
+# ---------- Complaints ----------
+
+def complaints(open_only=True):
+    raw = sheets_write.get_complaints()
+    out = []
+    for c in raw:
+        if open_only and c.get("resolution"):
+            continue
+        details = c.get("details", "")
+        out.append({
+            "index": len(out),
+            "row": c["row"],
+            "name": c.get("customer_name", ""),
+            "phone": c.get("customer_phone", ""),
+            "topic": c.get("topic", ""),
+            "details": details,
+            "details_short": details[:90],
+            "status": "טופל" if c.get("resolution") else "פתוח",
+            "fingerprint": fingerprint_complaint(c),
+        })
+    return out
+
+
+def render_complaint_lines(items):
+    if not items:
+        return "(אין פניות פתוחות)"
+    return "\n".join(
+        f'{c["index"]} | {c["name"] or "—"} | {c["phone"] or "—"} | {c["topic"] or "אחר"} | {c["details_short"]}'
+        for c in items
+    )
+
+
+def fingerprint_complaint(record):
+    """A short, stable signature of a complaint row's identity — re-checked at
+    apply time so a proposal against a row that has since changed (or shifted
+    position) is refused rather than silently applied to the wrong complaint."""
+    details = record.get("details", "")
+    return f'{record.get("customer_name", "")}|{details[:40]}'
+
+
+# ---------- Schedule ----------
+
+def schedule_summary():
+    """The draft schedule's date range + weekly defaults + existing exceptions
+    only — never the full per-day expansion (30+ lines). Rendering all days
+    for a month is exactly the token-budget mistake that broke /ask once
+    already; an action only ever needs the shape, not the whole calendar."""
+    return schedule_render.load_schedule()
+
+
+def render_schedule_lines(summary):
+    if summary is None:
+        return "(אין לוח זמנים טעון החודש)"
+    lines = [
+        f'חודש: {summary["hebrew_month"]} {summary["year"]}',
+        f'טווח: {summary["start_date"]} עד {summary["end_date"]}',
+        "ברירות מחדל שבועיות:",
+    ]
+    for wd_str, hours in sorted(summary.get("weekly_defaults", {}).items(), key=lambda kv: int(kv[0])):
+        name = bot_core._HEBREW_WEEKDAYS.get(int(wd_str), wd_str)
+        lines.append(f'  {name}: בריכה {hours.get("pool", "—")} · חדר כושר {hours.get("gym", "—")}')
+    exceptions = summary.get("exceptions", {})
+    if exceptions:
+        lines.append("חריגות קיימות:")
+        for date, exc in sorted(exceptions.items()):
+            if exc.get("closed"):
+                lines.append(f'  {date}: סגור' + (f' — {exc["note"]}' if exc.get("note") else ""))
+            else:
+                lines.append(
+                    f'  {date}: בריכה {exc.get("pool", "ברירת מחדל")} · חדר כושר {exc.get("gym", "ברירת מחדל")}'
+                    + (f' — {exc["note"]}' if exc.get("note") else "")
+                )
+    return "\n".join(lines)
+
+
+# ---------- Shortlisting (deterministic, no extra model call) ----------
+
+def _normalize_tokens(text):
+    text = _NIQQUD_RE.sub("", text or "")
+    return {t for t in _TOKEN_RE.findall(text) if len(t) >= 3}
+
+
+def shortlist(entries, query, text_of, k=15):
+    """Ranks `entries` by normalized-token overlap between `query` and
+    text_of(entry), ties broken by original order, and returns the top `k`
+    entries plus the set of their `index` values. Deterministic and local —
+    no embeddings, no extra LLM call. Entries below zero overlap are dropped
+    only if there are enough scoring matches to fill k; otherwise the head of
+    the original list pads the result, so a short/unmatched query still
+    returns *something* rather than an empty context."""
+    query_tokens = _normalize_tokens(query)
+    scored = []
+    for pos, entry in enumerate(entries):
+        entry_tokens = _normalize_tokens(text_of(entry))
+        score = len(query_tokens & entry_tokens)
+        scored.append((score, -pos, entry))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+
+    top = [entry for score, _, entry in scored[:k] if score > 0]
+    if len(top) < min(k, len(entries)):
+        seen_idx = {e["index"] for e in top}
+        for entry in entries:
+            if len(top) >= k:
+                break
+            if entry["index"] not in seen_idx:
+                top.append(entry)
+                seen_idx.add(entry["index"])
+
+    allowed_indices = {e["index"] for e in top}
+    return top, allowed_indices

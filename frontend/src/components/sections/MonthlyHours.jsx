@@ -1,7 +1,20 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { getSchedule, publishSchedule, saveSchedule } from '../../api'
+import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
+import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
 
 const HEBREW_WEEKDAYS = { 0: 'ראשון', 1: 'שני', 2: 'שלישי', 3: 'רביעי', 4: 'חמישי', 5: 'שישי', 6: 'שבת' }
+
+function ScheduleSuggestion({ proposal, pending, spanClass = 'col-span-4' }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div ref={ref} className={`${spanClass} rounded-lg border px-3 py-2.5`} style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}>
+      <div className="text-[12.5px]"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
+      <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+    </div>
+  )
+}
 
 function daysInRange(startIso, endIso) {
   const start = new Date(startIso)
@@ -79,10 +92,12 @@ function DayEditor({ date, weekdayDefault, exception, onSave, onClose }) {
 }
 
 export default function MonthlyHours() {
+  const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const [schedule, setSchedule] = useState(null)
   const [error, setError] = useState(null)
   const [editingDate, setEditingDate] = useState(null)
   const [saveMsg, setSaveMsg] = useState(null)
+  const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
   useEffect(() => {
     getSchedule()
@@ -94,6 +109,14 @@ export default function MonthlyHours() {
   if (!schedule) return <div className="text-[13.5px] text-[#5b7b8f]">טוען לוח זמנים...</div>
 
   const days = daysInRange(schedule.start_date, schedule.end_date)
+
+  // schedule_weekly_default_set has no single natural row (it's a per-day
+  // table) — anchor on the first visible day matching that weekday.
+  const weeklyDefaultAnchorDate =
+    proposal?.anchor?.kind === 'weekly_default'
+      ? days.find((d) => (d.getDay() + 6) % 7 === proposal.anchor.weekday)
+      : null
+  const weeklyDefaultAnchorIso = weeklyDefaultAnchorDate ? isoDate(weeklyDefaultAnchorDate) : null
 
   function setException(dateIso, value) {
     setSchedule((prev) => {
@@ -159,6 +182,12 @@ export default function MonthlyHours() {
         ברירת המחדל מבוססת על שעות השבוע הרגילות — עריכה נדרשת רק לימים שחורגים ממנה. "פרסם" שולח את הלוח לבוט; "שמור טיוטה" שומר בלי לעדכן אותו.
       </p>
 
+      {proposal?.anchor?.kind === 'schedule_publish' && (
+        <div className="mb-5">
+          <ScheduleSuggestion proposal={proposal} pending={pending} spanClass="" />
+        </div>
+      )}
+
       <div className="overflow-hidden rounded-2xl border border-[#DFEBFA] bg-white">
         <div
           className="grid gap-2 bg-[#F5FAFE] px-4.5 py-3 text-[11.5px] font-bold text-[#3E87B7]"
@@ -212,6 +241,12 @@ export default function MonthlyHours() {
                   onSave={(value) => setException(iso, value)}
                   onClose={() => setEditingDate(null)}
                 />
+              )}
+              {proposal?.anchor?.kind === 'schedule_day' && proposal.anchor.date === iso && (
+                <ScheduleSuggestion proposal={proposal} pending={pending} />
+              )}
+              {iso === weeklyDefaultAnchorIso && (
+                <ScheduleSuggestion proposal={proposal} pending={pending} />
               )}
             </div>
           )
