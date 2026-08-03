@@ -15,6 +15,7 @@ does*, not how to look up the data it acts on.
 """
 
 import re
+import unicodedata
 
 import bot_core
 import kb_render
@@ -24,6 +25,42 @@ import sheets_write
 
 _TOKEN_RE = re.compile(r"[\w']+", re.UNICODE)
 _NIQQUD_RE = re.compile(r"[֑-ׇ]")
+_GERSHAYIM_RE = re.compile(r"[\"'׳״]")
+_FINAL_LETTERS = str.maketrans("ךםןףץ", "כמנפצ")
+
+# Words too generic to carry topic signal on their own — mirrors rule_bot.py's
+# STOPWORDS so the two matchers don't drift apart.
+_STOPWORDS = {
+    "מה", "מתי", "איך", "כמה", "איפה", "האם", "יש", "אין", "של", "על", "עם",
+    "אני", "לי", "זה", "או", "גם", "רק", "כל", "אם", "את", "אתם", "שלום",
+    "תודה", "בבקשה", "אפשר", "רוצה", "צריך", "תעדכן", "תשנה", "תתקן", "הכלל",
+}
+
+# Common staff slang/abbreviations -> canonical topic tokens, so "חדכ"/"חד״כ"/
+# "מכון" score against חדר כושר items the same as spelling it out. Deliberately
+# small — this covers the everyday shorthand staff actually type, not a full
+# thesaurus (see dumb_bot/rule_bot.py's SYNONYMS for the sibling precedent).
+_SYNONYMS_RAW = {
+    "חדכ": {"חדר", "כושר"},
+    "מכון": {"חדר", "כושר"},
+    "גים": {"חדר", "כושר"},
+    "כושר": {"חדר", "כושר"},
+    "שחיה": {"בריכה"},
+    "שחייה": {"בריכה"},
+    "מסלולים": {"בריכה"},
+    "מגרש": {"טניס"},
+    "מגרשים": {"טניס"},
+    "תלונה": {"פנייה"},
+    "פניה": {"פנייה"},
+}
+# Keys folded through the same final-letter translation applied to every
+# token at match time (e.g. "מכון" -> "מכונ") — otherwise a synonym whose
+# dictionary form ends in ך/ם/ן/ף/ץ silently never matches. Mirrors the
+# fold-keys-through-normalization step in dumb_bot/rule_bot.py's SYNONYMS.
+_SYNONYMS = {k.translate(_FINAL_LETTERS): v for k, v in _SYNONYMS_RAW.items()}
+# Prefix letters that attach to a word in Hebrew (-ה, -ו, -ב, -כ, -ל, -מ, -ש) —
+# stripping one lets "בחדר"/"הכושר"/"לבריכה" score against the bare noun.
+_STRIPPABLE_PREFIXES = "ובכלמשה"
 
 
 # ---------- Knowledge base ----------
@@ -100,6 +137,19 @@ def render_kb_section_lines(sections):
 
 def fingerprint_kb_item(item):
     return item["fingerprint"]
+
+
+def kb_item_text(item):
+    """Text to match a free-text query against — topic + section title are
+    included, not just the item's own body. Without them a query naming the
+    topic ("חדר כושר", "חדכ") scores zero against an item whose own text
+    never repeats the topic (e.g. a bare "גיל כניסה: 14 ומעלה"), so shortlist()
+    fell back to padding from list order and returned mostly the topic-0
+    (pool) items regardless of what was actually asked for."""
+    return " ".join(str(v) for v in (
+        item.get("topic"), item.get("section"), item.get("label"),
+        item.get("text"), item.get("value"),
+    ) if v)
 
 
 # ---------- Notices ----------
@@ -199,8 +249,30 @@ def render_schedule_lines(summary):
 # ---------- Shortlisting (deterministic, no extra model call) ----------
 
 def _normalize_tokens(text):
+    """Tokenizes free Hebrew text for matching, folding away the differences
+    that otherwise make an exact-spelling shortlist miss an obvious query:
+    niqqud, gershayim inside abbreviations (חד"כ/חד״כ -> חדכ), final-letter
+    forms, a leading grammatical prefix (בחדר -> also חדר), and a small slang
+    dictionary (חדכ -> חדר+כושר). Kept in one place so kb shortlisting and
+    (if ever needed) other matchers share the same normalization."""
     text = _NIQQUD_RE.sub("", text or "")
-    return {t for t in _TOKEN_RE.findall(text) if len(t) >= 3}
+    text = _GERSHAYIM_RE.sub("", text)
+    text = unicodedata.normalize("NFKD", text)
+    text = "".join(c for c in text if not unicodedata.combining(c))
+
+    tokens = set()
+    for raw in _TOKEN_RE.findall(text):
+        t = raw.translate(_FINAL_LETTERS)
+        if len(t) < 2 or t in _STOPWORDS:
+            continue
+        tokens.add(t)
+        tokens |= _SYNONYMS.get(t, set())
+        if len(t) >= 4 and t[0] in _STRIPPABLE_PREFIXES:
+            stripped = t[1:]
+            if stripped not in _STOPWORDS:
+                tokens.add(stripped)
+                tokens |= _SYNONYMS.get(stripped, set())
+    return tokens
 
 
 def shortlist(entries, query, text_of, k=15):

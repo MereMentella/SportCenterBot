@@ -4,14 +4,14 @@ import { useRole } from '../../RoleContext'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG } from '../SuggestionControls'
 
-const TOPIC_COLOR = { 'בריכה': '#21C2F8', 'חד"כ': '#F2994A', 'אחר': '#8FB7D6' }
+const TOPIC_COLOR = { 'בריכה': 'var(--color-primary)', 'חד"כ': 'var(--color-accent-orange)', 'אחר': 'var(--color-ink-faint)' }
 
 function ComplaintSuggestion({ proposal, pending }) {
   const ref = useRef(null)
   useEffect(() => scrollToAnchor(ref.current), [])
   return (
     <div ref={ref} className="col-span-6 rounded-lg px-3 py-2.5" style={{ background: SUGGESTION_BG }}>
-      <div className="text-[12.5px]"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
+      <div className="text-xs"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
       <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
     </div>
   )
@@ -21,7 +21,7 @@ function Chevron({ open }) {
   return (
     <svg
       viewBox="0 0 16 16"
-      className="h-3 w-3 shrink-0 text-[#8FB7D6] transition-transform duration-150"
+      className="h-3 w-3 shrink-0 text-ink-faint transition-transform duration-150"
       style={{ transform: open ? 'rotate(90deg)' : 'rotate(0deg)' }}
       fill="none"
       stroke="currentColor"
@@ -37,8 +37,8 @@ function Chevron({ open }) {
 function MetaField({ label, value }) {
   return (
     <div>
-      <div className="text-[10.5px] font-bold uppercase tracking-wide text-[#8FB7D6]">{label}</div>
-      <div className="text-[12.5px] text-[#033555]">{value || '—'}</div>
+      <div className="text-2xs font-bold uppercase tracking-wide text-ink-faint">{label}</div>
+      <div className="text-xs text-ink tabular-nums">{value || '—'}</div>
     </div>
   )
 }
@@ -61,7 +61,7 @@ function ComplaintDetailsPanel({ complaint, isManager, onClose, onSaved, onError
   }
 
   return (
-    <div className="col-span-6 rounded-xl border border-[#21C2F8] bg-[#F5FAFE] p-4">
+    <div className="col-span-6 rounded-xl border border-primary bg-surface p-4">
       <div className="mb-3 grid grid-cols-2 gap-x-4 gap-y-2.5 sm:grid-cols-5">
         <MetaField label="מס' לקוח" value={complaint.customer_id} />
         <MetaField label="תאריך פנייה" value={complaint.date_raised} />
@@ -70,7 +70,7 @@ function ComplaintDetailsPanel({ complaint, isManager, onClose, onSaved, onError
         <MetaField label="טופל ע״י" value={complaint.handled_by} />
       </div>
       <textarea
-        className="min-h-24 w-full resize-y whitespace-pre-wrap break-words rounded-lg border border-[#DFEBFA] bg-white px-3 py-2 text-[13px] leading-relaxed text-[#033555] focus:border-[#21C2F8] focus:outline-none disabled:bg-[#FBFDFF] disabled:text-[#5b7b8f]"
+        className="min-h-24 w-full resize-y whitespace-pre-wrap break-words rounded-lg border border-border bg-white px-3 py-2 text-sm leading-relaxed text-ink focus-visible:border-primary disabled:bg-surface-raised disabled:text-ink-subtle"
         value={draft}
         readOnly={!isManager}
         disabled={!isManager}
@@ -82,12 +82,12 @@ function ComplaintDetailsPanel({ complaint, isManager, onClose, onSaved, onError
           <button
             disabled={!dirty || saving}
             onClick={handleSave}
-            className="rounded-lg bg-[#033555] px-3.5 py-1.5 text-[12px] font-bold text-white disabled:opacity-40"
+            className="rounded-lg bg-ink px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-40"
           >
             {saving ? 'שומר…' : 'שמור פירוט'}
           </button>
         )}
-        <button onClick={onClose} className="rounded-lg px-3.5 py-1.5 text-[12px] font-bold text-[#5b7b8f] hover:text-[#3E87B7]">
+        <button onClick={onClose} className="rounded-lg px-3.5 py-1.5 text-xs font-bold text-ink-subtle hover:text-ink-muted">
           סגור
         </button>
       </div>
@@ -113,7 +113,7 @@ function TriageActions({ complaint, onAction }) {
         disabled={busy}
         onClick={() => run('assign')}
         title="העבר לטיפול הקבלה"
-        className="rounded-lg border border-[#DFEBFA] bg-[#F5FAFE] px-2.5 py-1 text-[11px] font-bold text-[#3E87B7] hover:bg-[#DFEBFA] disabled:opacity-40"
+        className="rounded-lg border border-border bg-surface px-2.5 py-1 text-2xs font-bold text-ink-muted hover:bg-border disabled:opacity-40"
       >
         העבר לקבלה
       </button>
@@ -121,7 +121,7 @@ function TriageActions({ complaint, onAction }) {
         disabled={busy}
         onClick={() => run('handled')}
         title="סמן כטופל"
-        className="rounded-lg bg-[#27AE60] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#219653] disabled:opacity-40"
+        className="rounded-lg bg-success px-2.5 py-1 text-2xs font-bold text-white hover:bg-success-hover disabled:opacity-40"
       >
         טופל
       </button>
@@ -129,7 +129,7 @@ function TriageActions({ complaint, onAction }) {
         disabled={busy}
         onClick={() => run('dismiss')}
         title="לא פנייה אמיתית"
-        className="rounded-lg border border-[#F5D6CC] bg-white px-2.5 py-1 text-[11px] font-bold text-[#C6431E] hover:bg-[#FDEDE9] disabled:opacity-40"
+        className="rounded-lg border border-danger-border bg-white px-2.5 py-1 text-2xs font-bold text-danger hover:bg-danger-bg disabled:opacity-40"
       >
         דחה
       </button>
@@ -171,24 +171,24 @@ export default function Complaints() {
       <div className="mb-1 flex items-center justify-between">
         <h1 className="m-0 text-2xl font-extrabold">פניות ציבור</h1>
         {complaints && (
-          <label className="flex items-center gap-2 text-[13px] font-semibold text-[#3E87B7]">
+          <label className="flex items-center gap-2 text-sm font-semibold text-ink-muted">
             <input type="checkbox" checked={openOnly} onChange={(e) => setOpenOnly(e.target.checked)} />
             רק פניות פתוחות ({openCount})
           </label>
         )}
       </div>
-      <p className="m-0 mb-5 text-[13.5px] text-[#3E87B7]">
+      <p className="m-0 mb-5 text-sm text-ink-muted">
         פניות שנרשמו על ידי הבוט מפניות חברים, ישירות מגיליון פניות ציבור החי.
         {role !== 'manager' && ' טיפול בפניות פתוחות מוגבל לתפקיד מנהל.'}
       </p>
 
-      {error && <div className="mb-3 text-[13.5px] text-[#C6431E]">{error}</div>}
-      {!complaints && !error && <div className="text-[13.5px] text-[#5b7b8f]">טוען פניות...</div>}
+      {error && <div className="mb-3 text-sm text-danger">{error}</div>}
+      {!complaints && !error && <div className="text-sm text-ink-subtle">טוען פניות...</div>}
 
       {complaints && (
-        <div className="overflow-hidden rounded-2xl border border-[#DFEBFA] bg-white">
+        <div className="overflow-hidden rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
           <div
-            className="grid items-center gap-2 bg-[#F5FAFE] px-4.5 py-3 text-[11.5px] font-bold text-[#3E87B7]"
+            className="grid items-center gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted"
             style={{ gridTemplateColumns: '110px 110px 80px 1fr 130px 220px' }}
           >
             <div>שם</div>
@@ -203,42 +203,42 @@ export default function Complaints() {
             return (
               <div
                 key={c.row}
-                className="grid items-center gap-2 border-t border-[#F0F6FB] px-4.5 py-3.5 text-[13px] hover:bg-[#FBFDFF]"
+                className="grid items-center gap-2 border-t border-border-subtle px-4.5 py-3 text-sm hover:bg-surface-raised"
                 style={{ gridTemplateColumns: '110px 110px 80px 1fr 130px 220px' }}
               >
                 <div className="font-semibold">{c.customer_name || '—'}</div>
-                <div className="text-[#5b7b8f]">{c.customer_phone || '—'}</div>
+                <div className="text-ink-subtle tabular-nums">{c.customer_phone || '—'}</div>
                 <div className="flex items-center gap-1.5">
-                  <span className="h-1.75 w-1.75 rounded-full" style={{ background: TOPIC_COLOR[c.topic] || '#8FB7D6' }} />
+                  <span className="h-1.75 w-1.75 rounded-full" style={{ background: TOPIC_COLOR[c.topic] || 'var(--color-ink-faint)' }} />
                   {c.topic || 'אחר'}
                 </div>
                 <button
                   type="button"
                   title={c.details}
                   onClick={() => setExpandedRow(isExpanded ? null : c.row)}
-                  className="flex min-w-0 items-center gap-1.5 truncate text-right text-[#5b7b8f] hover:text-[#3E87B7]"
+                  className="flex min-w-0 items-center gap-1.5 truncate text-right text-ink-subtle hover:text-ink-muted"
                 >
                   <Chevron open={isExpanded} />
                   <span className="truncate">{c.details}</span>
                 </button>
                 <div>
                   {c.resolution ? (
-                    <span className="rounded-full bg-[#E7F9EE] px-2.5 py-0.5 text-[11.5px] font-bold text-[#1B7A43]">
+                    <span className="rounded-full bg-success-bg px-2.5 py-0.5 text-2xs font-bold text-success">
                       טופל ({c.resolved_date})
                     </span>
                   ) : (
-                    <span className="rounded-full bg-[#FDEDE9] px-2.5 py-0.5 text-[11.5px] font-bold text-[#C6431E]">
+                    <span className="rounded-full bg-danger-bg px-2.5 py-0.5 text-2xs font-bold text-danger">
                       פתוח
                     </span>
                   )}
                 </div>
                 <div>
                   {c.resolution ? (
-                    <span className="text-[12px] text-[#5b7b8f]">{c.resolution}</span>
+                    <span className="text-xs text-ink-subtle">{c.resolution}</span>
                   ) : role === 'manager' ? (
                     <TriageActions complaint={c} onAction={handleAction} />
                   ) : (
-                    <span className="text-[12px] text-[#5b7b8f]">ממתין לטיפול מנהל</span>
+                    <span className="text-xs text-ink-subtle">ממתין לטיפול מנהל</span>
                   )}
                 </div>
                 {isExpanded && (

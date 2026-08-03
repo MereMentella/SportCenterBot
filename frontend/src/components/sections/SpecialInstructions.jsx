@@ -18,32 +18,32 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
   return (
     <div
       ref={ref}
-      className="rounded-2xl border-[1.5px] bg-white px-5 py-4.5"
-      style={{ borderColor: suggestion ? SUGGESTION_COLOR : notice.active ? '#21C2F8' : '#DFEBFA' }}
+      className="rounded-xl border-[1.5px] bg-white px-5 py-4.5 shadow-[0_1px_2px_rgba(3,53,85,0.04)]"
+      style={{ borderColor: suggestion ? SUGGESTION_COLOR : notice.active ? 'var(--color-primary)' : 'var(--color-border)' }}
     >
       <div className="flex items-start justify-between gap-4">
         <div className="flex-1">
           <div className="mb-1.5 flex items-center gap-2">
             <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                notice.active ? 'bg-[#E7F9EE] text-[#1B7A43]' : 'bg-[#F0F6FB] text-[#5b7b8f]'
+              className={`rounded-full px-2.5 py-0.5 text-2xs font-bold ${
+                notice.active ? 'bg-success-bg text-success' : 'bg-border-subtle text-ink-subtle'
               }`}
             >
               {notice.active ? 'פעיל' : 'לא פעיל'}
             </span>
-            <span className="text-[11.5px] text-[#5b7b8f]">
+            <span className="text-2xs text-ink-subtle tabular-nums">
               {PRIORITY_LABEL[notice.priority] || notice.priority} · עודכן: {notice.created_at}
             </span>
           </div>
           {editing ? (
             <textarea
               autoFocus
-              className="min-h-16 w-full resize-y rounded-lg border border-[#DFEBFA] px-2 py-1.5 text-[14.5px]"
+              className="min-h-16 w-full resize-y rounded-lg border border-border px-2 py-1.5 text-base"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
           ) : (
-            <div className="text-[14.5px] font-semibold leading-relaxed">{notice.text}</div>
+            <div className="text-base font-semibold leading-relaxed">{notice.text}</div>
           )}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
@@ -51,8 +51,8 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
             onClick={() => onToggle(notice)}
             className={`rounded-lg px-3.5 py-1.5 text-xs font-bold ${
               notice.active
-                ? 'border border-[#DFEBFA] bg-[#F5FAFE] text-[#3E87B7] hover:bg-[#DFEBFA]'
-                : 'bg-[#21C2F8] text-white hover:bg-[#0fb3ea]'
+                ? 'border border-border bg-surface text-ink-muted hover:bg-border'
+                : 'bg-primary text-white hover:bg-primary-hover'
             }`}
           >
             {notice.active ? 'השבת' : 'הפעל'}
@@ -63,21 +63,21 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
                 onEdit(notice, draft)
                 setEditing(false)
               }}
-              className="rounded-lg bg-[#033555] px-3.5 py-1.5 text-xs font-bold text-white"
+              className="rounded-lg bg-ink px-3.5 py-1.5 text-xs font-bold text-white"
             >
               שמור
             </button>
           ) : (
             <button
               onClick={() => setEditing(true)}
-              className="rounded-lg border border-[#DFEBFA] bg-[#F5FAFE] px-3.5 py-1.5 text-xs font-bold text-[#3E87B7] hover:bg-[#DFEBFA]"
+              className="rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-bold text-ink-muted hover:bg-border"
             >
               ערוך
             </button>
           )}
           <button
             onClick={() => onDelete(notice)}
-            className="rounded-lg border border-[#F5D6CC] bg-white px-3.5 py-1.5 text-xs font-bold text-[#C6431E] hover:bg-[#FDEDE9]"
+            className="rounded-lg border border-danger-border bg-white px-3.5 py-1.5 text-xs font-bold text-danger hover:bg-danger-bg"
           >
             מחק
           </button>
@@ -85,7 +85,7 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
       </div>
       {suggestion && (
         <div className="mt-3 rounded-lg px-3 py-2.5" style={{ background: SUGGESTION_BG }}>
-          <div className="text-[12.5px]"><SuggestionDiff before={suggestion.before} after={suggestion.after} /></div>
+          <div className="text-xs"><SuggestionDiff before={suggestion.before} after={suggestion.after} /></div>
           <SuggestionControls {...suggestion} />
         </div>
       )}
@@ -100,15 +100,15 @@ function GhostNoticeCard({ proposal, pending }) {
   return (
     <div
       ref={ref}
-      className="rounded-2xl border-[1.5px] border-dashed bg-white px-5 py-4.5"
+      className="rounded-xl border-[1.5px] border-dashed bg-white px-5 py-4.5"
       style={{ borderColor: SUGGESTION_BORDER, background: SUGGESTION_BG }}
     >
       <div className="mb-1.5 flex items-center gap-2">
-        <span className="rounded-full px-2.5 py-0.5 text-[11px] font-bold text-white" style={{ background: SUGGESTION_COLOR }}>
+        <span className="rounded-full px-2.5 py-0.5 text-2xs font-bold text-white" style={{ background: SUGGESTION_COLOR }}>
           הצעה חדשה
         </span>
       </div>
-      <div className="text-[14.5px] font-semibold leading-relaxed" style={{ color: SUGGESTION_COLOR }}>
+      <div className="text-base font-semibold leading-relaxed" style={{ color: SUGGESTION_COLOR }}>
         {proposal.after}
       </div>
       <div className="mt-3">
@@ -177,27 +177,27 @@ export default function SpecialInstructions() {
         <h1 className="m-0 text-2xl font-extrabold">הודעות מיוחדות</h1>
         <button
           onClick={() => setAdding((v) => !v)}
-          className="rounded-lg bg-[#21C2F8] px-4 py-2.5 text-[13px] font-bold text-[#033555] hover:bg-[#0fb3ea]"
+          className="rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-ink hover:bg-primary-hover"
         >
           + הודעה חדשה
         </button>
       </div>
-      <p className="m-0 mb-5 text-[13.5px] text-[#3E87B7]">
+      <p className="m-0 mb-5 text-sm text-ink-muted">
         הודעות פעילות גוברות על כל תוכן אחר במאגר הידע — הבוט מציית להן באופן מוחלט (למשל: מגרש סגור לשיפוצים, מצב חירום).
       </p>
-      {error && <div className="mb-3 text-[13.5px] text-[#C6431E]">{error}</div>}
+      {error && <div className="mb-3 text-sm text-danger">{error}</div>}
 
       {adding && (
-        <div className="mb-4 rounded-2xl border-[1.5px] border-[#21C2F8] bg-white p-4">
+        <div className="mb-4 rounded-xl border-[1.5px] border-primary bg-white p-4">
           <textarea
             autoFocus
-            className="min-h-16 w-full resize-y rounded-lg border border-[#DFEBFA] px-2 py-1.5 text-[14.5px]"
+            className="min-h-16 w-full resize-y rounded-lg border border-border px-2 py-1.5 text-base"
             placeholder="לדוגמה: הבריכה סגורה היום לתחזוקה עד השעה 14:00"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
           />
           <div className="mt-2 flex gap-2">
-            <button onClick={handleAdd} className="rounded-lg bg-[#033555] px-4 py-2 text-[13px] font-bold text-white">
+            <button onClick={handleAdd} className="rounded-lg bg-ink px-4 py-2 text-sm font-bold text-white">
               פרסם הודעה
             </button>
             <button
@@ -205,7 +205,7 @@ export default function SpecialInstructions() {
                 setAdding(false)
                 setDraft('')
               }}
-              className="rounded-lg border border-[#DFEBFA] px-4 py-2 text-[13px] font-bold text-[#5b7b8f]"
+              className="rounded-lg border border-border px-4 py-2 text-sm font-bold text-ink-subtle"
             >
               ביטול
             </button>
@@ -214,7 +214,7 @@ export default function SpecialInstructions() {
       )}
 
       <div className="flex flex-col gap-3">
-        {proposal?.action === 'notice_create' && <GhostNoticeCard proposal={proposal} pending={pending} />}
+        {proposal?.anchor?.kind === 'notice_new' && <GhostNoticeCard proposal={proposal} pending={pending} />}
         {notices?.map((n) => (
           <NoticeCard
             key={n.id}
@@ -223,7 +223,7 @@ export default function SpecialInstructions() {
             onEdit={handleEdit}
             onDelete={handleDelete}
             suggestion={
-              proposal?.action === 'notice_set_active' && proposal.anchor?.id === n.id
+              proposal?.anchor?.kind === 'notice' && proposal.anchor?.id === n.id
                 ? { before: proposal.before, after: proposal.after, warnings: proposal.warnings, destructive: proposal.destructive, ...pending }
                 : null
             }

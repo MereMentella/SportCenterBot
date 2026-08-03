@@ -58,6 +58,36 @@ import sheets_write
 
 _TIME_RANGE_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
 _NAME_TO_WEEKDAY = {v: k for k, v in bot_core._HEBREW_WEEKDAYS.items()}
+_ENTRY_RE = re.compile(r"^(?P<label>.+?)(?:\s+(?P<time>\d{1,2}:\d{2}-\d{1,2}:\d{2}))?$")
+
+
+def _parse_entries(raw, field_label):
+    """Parses a schedule list field (אירועים/רחצה נפרדת/הודעות) from the
+    model's flat string param into schedule_render's {"label","time"?} shape.
+    "label HH:MM-HH:MM; label" -> a list; "" -> [] (an explicit, deliberate
+    clear — see schedule_render's inherit-vs-override rule); None (field not
+    in params at all) -> None (leave this category untouched)."""
+    if raw is None:
+        return None
+    raw = str(raw).strip()
+    if not raw:
+        return []
+    entries = []
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part:
+            continue
+        m = _ENTRY_RE.match(part)
+        label = m.group("label").strip() if m else ""
+        if not label:
+            raise AgentValidationError(
+                f'{field_label} בפורמט לא תקין (למשל "אימוני שחייה 16:00-22:00; קייטנה 08:30-13:00").'
+            )
+        entry = {"label": label}
+        if m.group("time"):
+            entry["time"] = m.group("time")
+        entries.append(entry)
+    return entries
 
 
 class AgentValidationError(Exception):
@@ -132,6 +162,25 @@ def _find_complaint_by_row(row):
         if c.get("row") == row:
             return c
     return None
+
+
+def _names_match(given, actual):
+    """Forgiving substring compare (either direction, case/whitespace
+    folded) — "יוסי" must match "יוסי כהן" but not "דנה". This is the guard
+    against the real hazard in this design: the router has no create action
+    for complaints today (see complaint_create below), so a create-shaped
+    request ("open a complaint for Yossi...") can get misrouted onto one of
+    these mutators, and the params stage would then pick SOME index from the
+    shortlist — silently overwriting a different customer's row. Requiring
+    the model to also state the name it believes it's targeting, and
+    rejecting a mismatch, catches that even though the index itself is
+    technically "allowed" (it was shown to the model)."""
+    def norm(s):
+        return re.sub(r"\s+", " ", (s or "").strip()).casefold()
+    given_n, actual_n = norm(given), norm(actual)
+    if not given_n or not actual_n:
+        return True
+    return given_n in actual_n or actual_n in given_n
 
 
 # ============================================================
@@ -525,35 +574,78 @@ def _schedule_day_set_validate(params, ctx):
         for label, val in (("שעות בריכה", pool), ("שעות חדר כושר", gym)):
             if val and not _TIME_RANGE_RE.match(val):
                 raise AgentValidationError(f'{label} בפורמט לא תקין (למשל 06:00-22:00).')
-    return {"date": parsed.isoformat(), "closed": closed, "pool": pool, "gym": gym, "note": note, "_weekday": parsed.weekday()}
+    return {
+        "date": parsed.isoformat(), "closed": closed, "pool": pool, "gym": gym, "note": note,
+        "events": _parse_entries(params.get("events"), "אירועים"),
+        "separate": _parse_entries(params.get("separate"), "רחצה נפרדת"),
+        "announcements": _parse_entries(params.get("announcements"), "הודעות"),
+        "_weekday": parsed.weekday(),
+    }
 
 
-def _day_before_after(resolved, ctx, apply_new):
+def _build_day_set_entry(resolved):
+    """The exception dict schedule_day_set would write — shared between
+    preview (to compute a hypothetical 'after' state) and apply (to actually
+    write it), so they can never drift apart. `note` is a convenience alias
+    for a one-off announcement when the model doesn't separately fill
+    `announcements` — schedule_render._resolve_day only ever reads
+    `announcements`, so folding it in here (rather than persisting a bare
+    `note` key) keeps preview and the post-publish KB text in agreement."""
+    entry = {"closed": True} if resolved["closed"] else {}
+    if not resolved["closed"]:
+        if resolved["pool"]:
+            entry["pool"] = resolved["pool"]
+        if resolved["gym"]:
+            entry["gym"] = resolved["gym"]
+    announcements = resolved["announcements"]
+    if announcements is None and resolved["note"]:
+        announcements = [{"label": resolved["note"]}]
+    for key, value in (
+        ("announcements", announcements), ("separate", resolved["separate"]), ("events", resolved["events"]),
+    ):
+        if value is not None:
+            entry[key] = value
+    return entry
+
+
+def _render_day_state(state):
+    """Compact one-line summary of a schedule_render._resolve_day() result,
+    for the agent's before/after preview (distinct from schedule_render's
+    own _day_line, which renders full KB prose — this is a staff-facing
+    diff, not bot-facing content, so it doesn't need to match it verbatim)."""
+    if state.get("closed"):
+        if state.get("announcements"):
+            return "סגור — " + "; ".join(schedule_render._join_entries(state["announcements"]))
+        return "סגור"
+    parts = [f'בריכה {state.get("pool") or "—"}', f'חדר כושר {state.get("gym") or "—"}']
+    if state.get("announcements"):
+        parts.insert(0, "; ".join(schedule_render._join_entries(state["announcements"])))
+    if state.get("separate"):
+        parts.append("רחצה נפרדת - " + ", ".join(schedule_render._join_entries(state["separate"])))
+    elif state.get("separate_explicit"):
+        parts.append("אין רחצה נפרדת")
+    if state.get("events"):
+        parts.append("; ".join(schedule_render._join_entries(state["events"])))
+    return " · ".join(parts)
+
+
+def _day_before_after(resolved, ctx, new_entry):
+    date = datetime.date.fromisoformat(resolved["date"])
+    weekly_defaults = ctx.get("weekly_defaults", {})
+    exceptions = ctx.get("exceptions", {})
+
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
+    hypothetical = dict(exceptions)
+    hypothetical[resolved["date"]] = new_entry
+    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical)
+
     weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
-    default = ctx["weekly_defaults"].get(str(resolved["_weekday"]), {})
-    existing = ctx.get("exceptions", {}).get(resolved["date"])
-    if existing:
-        if existing.get("closed"):
-            before = "סגור" + (f' — {existing["note"]}' if existing.get("note") else "")
-        else:
-            before = f'בריכה {existing.get("pool") or default.get("pool", "—")} · חדר כושר {existing.get("gym") or default.get("gym", "—")}'
-    else:
-        before = f'ברירת מחדל — בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}'
-    after = apply_new(default)
     day_label = f'יום {weekday_name} {resolved["date"]}'
-    return f'{day_label}: {before}', f'{day_label}: {after}'
+    return f'{day_label}: {_render_day_state(before_state)}', f'{day_label}: {_render_day_state(after_state)}'
 
 
 def _schedule_day_set_preview(resolved, ctx):
-    def apply_new(default):
-        if resolved["closed"]:
-            return "סגור" + (f' — {resolved["note"]}' if resolved["note"] else "")
-        text = f'בריכה {resolved["pool"] or default.get("pool", "—")} · חדר כושר {resolved["gym"] or default.get("gym", "—")}'
-        if resolved["note"]:
-            text += f' — {resolved["note"]}'
-        return text
-
-    before, after = _day_before_after(resolved, ctx, apply_new)
+    before, after = _day_before_after(resolved, ctx, _build_day_set_entry(resolved))
     return {
         "before": before,
         "after": after,
@@ -567,18 +659,7 @@ def _schedule_day_set_apply(resolved):
     if schedule is None:
         raise ValueError("הלוח כבר לא קיים — נסח את הבקשה מחדש.")
     exceptions = schedule.setdefault("exceptions", {})
-    if resolved["closed"]:
-        entry = {"closed": True}
-        if resolved["note"]:
-            entry["note"] = resolved["note"]
-    else:
-        entry = {}
-        if resolved["pool"]:
-            entry["pool"] = resolved["pool"]
-        if resolved["gym"]:
-            entry["gym"] = resolved["gym"]
-        if resolved["note"]:
-            entry["note"] = resolved["note"]
+    entry = _build_day_set_entry(resolved)
     exceptions[resolved["date"]] = entry
     schedule_render.save_schedule(schedule)
     return entry
@@ -601,10 +682,18 @@ def _schedule_day_reset_validate(params, ctx):
 
 
 def _schedule_day_reset_preview(resolved, ctx):
-    before, after = _day_before_after(resolved, ctx, lambda default: f'ברירת מחדל — בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}')
+    date = datetime.date.fromisoformat(resolved["date"])
+    weekly_defaults = ctx.get("weekly_defaults", {})
+    exceptions = ctx.get("exceptions", {})
+
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
+    after_state = schedule_render._resolve_day(date, weekly_defaults, {k: v for k, v in exceptions.items() if k != resolved["date"]})
+
+    weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
+    day_label = f'יום {weekday_name} {resolved["date"]}'
     return {
-        "before": before,
-        "after": after,
+        "before": f'{day_label}: {_render_day_state(before_state)}',
+        "after": f'{day_label}: ברירת מחדל — {_render_day_state(after_state)}',
         "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
         "anchor": {"kind": "schedule_day", "date": resolved["date"]},
     }
@@ -642,15 +731,30 @@ def _schedule_weekly_default_set_validate(params, ctx):
     for label, val in (("שעות בריכה", pool), ("שעות חדר כושר", gym)):
         if val and not _TIME_RANGE_RE.match(val):
             raise AgentValidationError(f'{label} בפורמט לא תקין (למשל 06:00-22:00).')
-    if pool is None and gym is None:
-        raise AgentValidationError("לא צוינו שעות לעדכון.")
-    return {"weekday": weekday, "weekday_name": name, "pool": pool, "gym": gym}
+    events = _parse_entries(params.get("events"), "אירועים")
+    separate = _parse_entries(params.get("separate"), "רחצה נפרדת")
+    announcements = _parse_entries(params.get("announcements"), "הודעות")
+    if pool is None and gym is None and events is None and separate is None and announcements is None:
+        raise AgentValidationError("לא צוינו שעות או קטגוריות לעדכון.")
+    return {
+        "weekday": weekday, "weekday_name": name, "pool": pool, "gym": gym,
+        "events": events, "separate": separate, "announcements": announcements,
+    }
 
 
 def _schedule_weekly_default_set_preview(resolved, ctx):
     default = ctx["weekly_defaults"].get(str(resolved["weekday"]), {})
-    before = f'בריכה {default.get("pool", "—")} · חדר כושר {default.get("gym", "—")}'
-    after = f'בריכה {resolved["pool"] or default.get("pool", "—")} · חדר כושר {resolved["gym"] or default.get("gym", "—")}'
+    after_default = dict(default)
+    if resolved["pool"]:
+        after_default["pool"] = resolved["pool"]
+    if resolved["gym"]:
+        after_default["gym"] = resolved["gym"]
+    for key in ("events", "separate", "announcements"):
+        if resolved[key] is not None:
+            after_default[key] = resolved[key]
+
+    before = _render_day_state({**default, "closed": False, **{f"{k}_explicit": bool(default.get(k)) for k in ("events", "separate", "announcements")}})
+    after = _render_day_state({**after_default, "closed": False, **{f"{k}_explicit": bool(after_default.get(k)) for k in ("events", "separate", "announcements")}})
     return {
         "before": f'{resolved["weekday_name"]}: {before}',
         "after": f'{resolved["weekday_name"]}: {after}',
@@ -670,7 +774,81 @@ def _schedule_weekly_default_set_apply(resolved):
         entry["pool"] = resolved["pool"]
     if resolved["gym"]:
         entry["gym"] = resolved["gym"]
+    for field in ("events", "separate", "announcements"):
+        if resolved[field] is not None:
+            entry[field] = resolved[field]
     defaults[key] = entry
+    schedule_render.save_schedule(schedule)
+    return entry
+
+
+# ============================================================
+# schedule_day_entry_set — narrow single-category editor. Separate from
+# schedule_day_set because a focused 3-field action (date/category/entries)
+# is far more likely for a router LLM to fill correctly for a request like
+# "תוסיף אירובי מים ביום שני 7:30-8:15" than the 8-field day_set action.
+# ============================================================
+
+_CATEGORY_TO_KEY = {"אירועים": "events", "רחצה נפרדת": "separate", "הודעות": "announcements"}
+
+
+def _schedule_day_entry_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    try:
+        parsed = datetime.date.fromisoformat(str(params.get("date")))
+    except (TypeError, ValueError):
+        raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-09-12).")
+    start = datetime.date.fromisoformat(ctx["start_date"])
+    end = datetime.date.fromisoformat(ctx["end_date"])
+    if not (start <= parsed <= end):
+        raise AgentValidationError(f'התאריך מחוץ לטווח הלוח הטעון ({ctx["start_date"]} עד {ctx["end_date"]}).')
+    category = params.get("category")
+    if category not in _CATEGORY_TO_KEY:
+        raise AgentValidationError("קטגוריה לא זוהתה. יש לבחור אירועים / רחצה נפרדת / הודעות.")
+    entries = _parse_entries(params.get("entries"), category) or []
+    return {
+        "date": parsed.isoformat(), "category": category, "key": _CATEGORY_TO_KEY[category],
+        "entries": entries, "_weekday": parsed.weekday(),
+    }
+
+
+def _schedule_day_entry_set_preview(resolved, ctx):
+    date = datetime.date.fromisoformat(resolved["date"])
+    weekly_defaults = ctx.get("weekly_defaults", {})
+    exceptions = ctx.get("exceptions", {})
+
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
+    existing_entry = dict(exceptions.get(resolved["date"], {}))
+    existing_entry[resolved["key"]] = resolved["entries"]
+    hypothetical = dict(exceptions)
+    hypothetical[resolved["date"]] = existing_entry
+    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical)
+
+    def render_category(state):
+        entries = state.get(resolved["key"]) or []
+        return "; ".join(schedule_render._join_entries(entries)) if entries else "אין"
+
+    weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
+    day_label = f'יום {weekday_name} {resolved["date"]} — {resolved["category"]}'
+    return {
+        "before": f'{day_label}: {render_category(before_state)}',
+        "after": f'{day_label}: {render_category(after_state)}',
+        "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
+        "anchor": {"kind": "schedule_day", "date": resolved["date"]},
+    }
+
+
+def _schedule_day_entry_set_apply(resolved):
+    schedule = schedule_render.load_schedule()
+    if schedule is None:
+        raise ValueError("הלוח כבר לא קיים — נסח את הבקשה מחדש.")
+    exceptions = schedule.setdefault("exceptions", {})
+    entry = dict(exceptions.get(resolved["date"], {}))
+    if entry.get("closed"):
+        raise ValueError("היום הזה מוגדר כסגור — יש לאפס את החריגה קודם.")
+    entry[resolved["key"]] = resolved["entries"]
+    exceptions[resolved["date"]] = entry
     schedule_render.save_schedule(schedule)
     return entry
 
@@ -709,6 +887,9 @@ def _schedule_publish_apply(resolved):
 def _complaint_assign_validate(params, ctx):
     entries, allowed = ctx
     c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+    if not _names_match(given_name, c["name"]):
+        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     handled_by = params.get("handled_by")
     handled_by = str(handled_by).strip() if handled_by else "קבלה"
     return {"row": c["row"], "fingerprint": c["fingerprint"], "handled_by": handled_by, "_name": c["name"] or "—", "_details": c["details_short"]}
@@ -734,6 +915,9 @@ def _complaint_assign_apply(resolved):
 def _complaint_resolve_validate(params, ctx):
     entries, allowed = ctx
     c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+    if not _names_match(given_name, c["name"]):
+        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     note = params.get("resolution_note")
     note = str(note).strip() if note else "טופל"
     return {"row": c["row"], "fingerprint": c["fingerprint"], "note": note, "_name": c["name"] or "—", "_details": c["details_short"]}
@@ -759,6 +943,9 @@ def _complaint_resolve_apply(resolved):
 def _complaint_dismiss_validate(params, ctx):
     entries, allowed = ctx
     c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+    if not _names_match(given_name, c["name"]):
+        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     reason = params.get("reason")
     reason = str(reason).strip() if reason else "לא פנייה אמיתית — נסגר"
     return {"row": c["row"], "fingerprint": c["fingerprint"], "reason": reason, "_name": c["name"] or "—", "_details": c["details_short"]}
@@ -784,6 +971,9 @@ def _complaint_dismiss_apply(resolved):
 def _complaint_edit_details_validate(params, ctx):
     entries, allowed = ctx
     c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
+    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+    if not _names_match(given_name, c["name"]):
+        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     details = _require_str(params, "details", "לא צוין תוכן מעודכן לפנייה.")
     return {"row": c["row"], "fingerprint": c["fingerprint"], "details": details, "_name": c["name"] or "—", "_before_details": c["details_short"]}
 
@@ -806,6 +996,66 @@ def _complaint_edit_details_apply(resolved):
 
 
 # ============================================================
+# complaint_create — the router has no destination for a "log a new
+# complaint" request today (only actions over EXISTING open complaints), so
+# that intent gets forced onto one of the mutators above and can silently
+# overwrite a different customer's row. context=None and no index field
+# means this action structurally cannot address (and so cannot overwrite)
+# an existing row — it is the actual fix for that hazard, not just an
+# addition alongside it.
+# ============================================================
+
+def _complaint_create_validate(params, ctx):
+    name = _require_str(params, "customer_name", "לא צוין שם הלקוח.")
+    phone = _require_str(params, "customer_phone", "לא צוין מספר טלפון.")
+    digits = "".join(c for c in phone if c.isdigit())
+    if len(digits) < 9:
+        raise AgentValidationError("מספר הטלפון לא תקין.")
+    details = _require_str(params, "details", "לא צוין תוכן הפנייה.")
+    customer_id = params.get("customer_id")
+    customer_id = str(customer_id).strip() if customer_id else ""
+    topic = params.get("topic")
+    topic = topic if topic in ('חד"כ', "בריכה", "אחר") else "אחר"
+    return {
+        "customer_name": name,
+        "customer_phone": sheets_write._format_phone(phone),
+        "customer_id": customer_id,
+        "details": details,
+        "topic": topic,
+        "fingerprint": agent_context.fingerprint_complaint({"customer_name": name, "details": details}),
+    }
+
+
+def _complaint_create_preview(resolved, ctx):
+    return {
+        "before": "(אין פנייה כזו — תיווצר שורה חדשה בגיליון)",
+        "after": f'{resolved["customer_name"]} · {resolved["customer_phone"]} · {resolved["topic"]} · {resolved["details"]}',
+        "warnings": [],
+        "anchor": {"kind": "complaint_new"},
+    }
+
+
+def _complaint_create_apply(resolved):
+    # Idempotency: log_complaint() has no row to fingerprint (it doesn't
+    # exist yet), so guard against a replayed approve by checking whether a
+    # matching row already exists instead.
+    for c in sheets_write.get_complaints():
+        if agent_context.fingerprint_complaint(c) == resolved["fingerprint"]:
+            raise ValueError("פנייה זהה כבר קיימת ברשימה — ייתכן שכבר נרשמה.")
+    ok, detail = sheets_write.log_complaint(
+        category=resolved["topic"], summary=resolved["details"], raw_input=resolved["details"], bot_reply="",
+        customer_name=resolved["customer_name"], customer_id=resolved["customer_id"],
+        customer_phone=resolved["customer_phone"], log_category=resolved["topic"], logged_by="קבלה",
+    )
+    if not ok:
+        # Never report success on a local-fallback write — surface it as a
+        # failure so staff know to check complaints_fallback.jsonl / retry,
+        # rather than trusting a row that isn't actually in the Sheet yet.
+        raise ValueError(f"הפנייה לא נשמרה בגיליון בפועל ({detail}) — יש לבדוק ולנסות שוב.")
+    return {"customer_name": resolved["customer_name"], "logged": True}
+
+
+# ============================================================
 # Context helpers (shape: (entries, allowed_indices) or raw value)
 # ============================================================
 
@@ -822,7 +1072,9 @@ def _ctx_kb_hours(msg):
 
 
 def _ctx_kb_text_shortlisted(msg):
-    return agent_context.shortlist(agent_context.kb_items(kind="text"), msg, text_of=lambda it: it["text"], k=15)
+    return agent_context.shortlist(
+        agent_context.kb_items(kind="text"), msg, text_of=agent_context.kb_item_text, k=20
+    )
 
 
 def _ctx_kb_sections(msg):
@@ -831,8 +1083,7 @@ def _ctx_kb_sections(msg):
 
 def _ctx_kb_any_shortlisted(msg):
     return agent_context.shortlist(
-        agent_context.kb_items(kind=None), msg,
-        text_of=lambda it: it.get("text") or it.get("label") or it.get("value") or "", k=15,
+        agent_context.kb_items(kind=None), msg, text_of=agent_context.kb_item_text, k=20
     )
 
 
@@ -924,7 +1175,7 @@ ACTIONS = {
     "kb_price_set": Action(
         id="kb_price_set", label="מאגר ידע", section="kb",
         description="לעדכן מחיר (רגיל ו/או מוזל) של פריט קיים במאגר הידע",
-        examples=["תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל"],
+        examples=["תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל", "תשנה את מחיר המנוי החודשי במכון ל-165"],
         context=_ctx_kb_price, context_render=_render_kb_ctx,
         fields=[
             ("item_index", "int", True, "אינדקס הפריט מהרשימה"),
@@ -937,7 +1188,7 @@ ACTIONS = {
     "kb_hours_set": Action(
         id="kb_hours_set", label="מאגר ידע", section="kb",
         description="לעדכן שעות פעילות קבועות (למשל שעות חדר כושר ביום שישי)",
-        examples=["שעות חדר הכושר בשישי יהיו 6:00-16:00"],
+        examples=["שעות חדר הכושר בשישי יהיו 6:00-16:00", "שעות החדכ בשישי יהיו 6:00-16:00"],
         context=_ctx_kb_hours, context_render=_render_kb_ctx,
         fields=[
             ("item_index", "int", True, "אינדקס פריט השעות מהרשימה"),
@@ -949,7 +1200,7 @@ ACTIONS = {
     "kb_text_set": Action(
         id="kb_text_set", label="מאגר ידע", section="kb",
         description="לתקן/לעדכן כלל או משפט קיים במאגר הידע (מדיניות, נהלים וכד')",
-        examples=["תתקן את הכלל על גיל מינימלי בחדר כושר ל-16"],
+        examples=["תתקן את הכלל על גיל מינימלי בחדר כושר ל-16", "תעדכן בחדכ שהכניסה מגיל 14"],
         context=_ctx_kb_text_shortlisted, context_render=_render_kb_ctx,
         fields=[
             ("item_index", "int", True, "אינדקס השורה מהרשימה"),
@@ -973,7 +1224,7 @@ ACTIONS = {
     "kb_item_delete": Action(
         id="kb_item_delete", label="מאגר ידע", section="kb",
         description="למחוק פריט קיים (מחיר, שעות, או שורת מדיניות) ממאגר הידע",
-        examples=["תמחק את הסעיף על הנחת חייל בחדר כושר"],
+        examples=["תמחק את הסעיף על הנחת חייל בחדר כושר", "תוריד את ההנחה לחיילים במכון"],
         context=_ctx_kb_any_shortlisted, context_render=_render_kb_ctx,
         fields=[("item_index", "int", True, "אינדקס הפריט מהרשימה")],
         validate=_kb_item_delete_validate, preview=_kb_item_delete_preview, apply=_kb_item_delete_apply,
@@ -982,14 +1233,17 @@ ACTIONS = {
     "schedule_day_set": Action(
         id="schedule_day_set", label="טבלת שעות חודשית", section="hours",
         description="לקבוע חריגה/סגירה ליום ספציפי בלוח הזמנים הטעון (נשמר כטיוטה)",
-        examples=["המרכז סגור ב-12 בספטמבר, ראש השנה"],
+        examples=["המרכז סגור ב-12 בספטמבר, ראש השנה", "ב-6.9 בבריכה תהיה רחצה נפרדת לנשים 13:00-15:00"],
         context=_ctx_schedule, context_render=_render_schedule_ctx,
         fields=[
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
             ("closed", "bool", False, "true אם המרכז סגור לגמרי באותו יום"),
             ("pool", "str", False, "שעות בריכה, פורמט HH:MM-HH:MM, אם רלוונטי"),
             ("gym", "str", False, "שעות חדר כושר, פורמט HH:MM-HH:MM, אם רלוונטי"),
-            ("note", "str", False, "הערה חופשית, אם יש"),
+            ("note", "str", False, "הערה חופשית ליום (מתויגת כהודעה), אם יש"),
+            ("events", "str", False, 'אירועים ליום זה (אימוני שחייה, אירובי מים, קייטנה), פורמט "שם HH:MM-HH:MM; שם HH:MM-HH:MM" — מחרוזת ריקה מנקה, לא מצוין משאיר ללא שינוי'),
+            ("separate", "str", False, 'רחצה נפרדת ליום זה, פורמט "נשים HH:MM-HH:MM, גברים HH:MM-HH:MM" — מחרוזת ריקה = אין רחצה נפרדת היום, לא מצוין משאיר ללא שינוי'),
+            ("announcements", "str", False, 'הודעות/הערות ליום זה, פורמט "טקסט; טקסט" — מחרוזת ריקה מנקה, לא מצוין משאיר ללא שינוי'),
         ],
         validate=_schedule_day_set_validate, preview=_schedule_day_set_preview, apply=_schedule_day_set_apply,
         needs_rebuild=False, destructive=False,
@@ -1005,16 +1259,32 @@ ACTIONS = {
     ),
     "schedule_weekly_default_set": Action(
         id="schedule_weekly_default_set", label="טבלת שעות חודשית", section="hours",
-        description="לעדכן את שעות ברירת המחדל השבועיות ליום קבוע (לא חריגה חד-פעמית)",
-        examples=["שעות ברירת המחדל בימי שישי יהיו בריכה 6:00-17:00"],
+        description="לעדכן את שעות/אירועי ברירת המחדל השבועיים ליום קבוע (לא חריגה חד-פעמית)",
+        examples=["שעות ברירת המחדל בימי שישי יהיו בריכה 6:00-17:00", "בכל יום שני יש אירובי מים 7:00-7:45"],
         context=_ctx_schedule, context_render=_render_schedule_ctx,
         fields=[
             ("weekday_name", "enum(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)", True, "שם היום בעברית"),
             ("pool", "str", False, "שעות בריכה, פורמט HH:MM-HH:MM"),
             ("gym", "str", False, "שעות חדר כושר, פורמט HH:MM-HH:MM"),
+            ("events", "str", False, 'אירועים קבועים ליום זה, פורמט "שם HH:MM-HH:MM; שם HH:MM-HH:MM" — לא מצוין משאיר ללא שינוי'),
+            ("separate", "str", False, 'רחצה נפרדת קבועה ליום זה — לא מצוין משאיר ללא שינוי'),
+            ("announcements", "str", False, "הודעות קבועות ליום זה — לא מצוין משאיר ללא שינוי"),
         ],
         validate=_schedule_weekly_default_set_validate, preview=_schedule_weekly_default_set_preview,
         apply=_schedule_weekly_default_set_apply, needs_rebuild=False, destructive=False,
+    ),
+    "schedule_day_entry_set": Action(
+        id="schedule_day_entry_set", label="טבלת שעות חודשית", section="hours",
+        description='להוסיף/להחליף אירועים, רחצה נפרדת, או הודעות ליום ספציפי בקטגוריה אחת בלבד (נשמר כטיוטה) — מתאים יותר מ-schedule_day_set כשמדובר רק בקטגוריה אחת',
+        examples=["תוסיף אירובי מים ביום שני 7:30-8:15", "בשישי הקרוב אין רחצה נפרדת"],
+        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        fields=[
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
+            ("category", "enum(אירועים|רחצה נפרדת|הודעות)", True, "הקטגוריה לעדכון"),
+            ("entries", "str", True, 'פורמט "שם HH:MM-HH:MM; שם HH:MM-HH:MM" — מחרוזת ריקה מנקה את הקטגוריה לגמרי'),
+        ],
+        validate=_schedule_day_entry_set_validate, preview=_schedule_day_entry_set_preview,
+        apply=_schedule_day_entry_set_apply, needs_rebuild=False, destructive=False,
     ),
     "schedule_publish": Action(
         id="schedule_publish", label="טבלת שעות חודשית", section="hours",
@@ -1027,11 +1297,12 @@ ACTIONS = {
     ),
     "complaint_assign": Action(
         id="complaint_assign", label="פניות ציבור", section="complaints",
-        description="להעביר פנייה פתוחה לטיפול הקבלה או גורם מסוים",
+        description="להעביר פנייה פתוחה קיימת לטיפול הקבלה או גורם מסוים",
         examples=["תעביר את הפנייה של מאיה נוח לטיפול הקבלה"],
         context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
         fields=[
             ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
             ("handled_by", "str", False, "שם הגורם המטפל, ברירת מחדל קבלה"),
         ],
         validate=_complaint_assign_validate, preview=_complaint_assign_preview, apply=_complaint_assign_apply,
@@ -1039,11 +1310,12 @@ ACTIONS = {
     ),
     "complaint_resolve": Action(
         id="complaint_resolve", label="פניות ציבור", section="complaints",
-        description="לסמן פנייה פתוחה כטופלה",
-        examples=["תסגור את הפנייה על המים הקרים, טופל"],
+        description="לסמן פנייה פתוחה קיימת כטופלה",
+        examples=["תסגור את הפנייה על המים הקרים, טופל", "התלונה של יוסי על החדכ טופלה"],
         context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
         fields=[
             ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
             ("resolution_note", "str", False, "תיאור קצר של אופן הטיפול"),
         ],
         validate=_complaint_resolve_validate, preview=_complaint_resolve_preview, apply=_complaint_resolve_apply,
@@ -1051,11 +1323,12 @@ ACTIONS = {
     ),
     "complaint_dismiss": Action(
         id="complaint_dismiss", label="פניות ציבור", section="complaints",
-        description="לדחות/לסגור פנייה שאינה פנייה אמיתית — זו הדרך למחוק פנייה מהרשימה הפתוחה",
+        description="לדחות/לסגור פנייה קיימת שאינה פנייה אמיתית — זו הדרך למחוק פנייה מהרשימה הפתוחה",
         examples=["תמחק את הפנייה הזאת, זו לא פנייה אמיתית"],
         context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
         fields=[
             ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
             ("reason", "str", False, "הסיבה לדחייה"),
         ],
         validate=_complaint_dismiss_validate, preview=_complaint_dismiss_preview, apply=_complaint_dismiss_apply,
@@ -1068,10 +1341,26 @@ ACTIONS = {
         context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
         fields=[
             ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
+            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
             ("details", "str", True, "הפירוט המעודכן"),
         ],
         validate=_complaint_edit_details_validate, preview=_complaint_edit_details_preview,
         apply=_complaint_edit_details_apply, needs_rebuild=False, destructive=False,
+    ),
+    "complaint_create": Action(
+        id="complaint_create", label="פניות ציבור", section="complaints",
+        description="לפתוח/לרשום פנייה חדשה שאינה קיימת עדיין — לא לשימוש על פנייה קיימת",
+        examples=["תפתח פנייה ליוסי כהן, 054-1234567, מבקש לבטל מנוי", "תרשום תלונה חדשה על התור הארוך בקבלה"],
+        context=None, context_render=None,
+        fields=[
+            ("customer_name", "str", True, "שם הלקוח"),
+            ("customer_phone", "str", True, "מספר טלפון הלקוח"),
+            ("customer_id", "str", False, "מספר לקוח או ת.ז, אם צוין"),
+            ("details", "str", True, "תיאור הפנייה"),
+            ("topic", 'enum(חד"כ|בריכה|אחר)', False, 'תחום הפנייה — ברירת מחדל "אחר"'),
+        ],
+        validate=_complaint_create_validate, preview=_complaint_create_preview, apply=_complaint_create_apply,
+        needs_rebuild=False, destructive=False,
     ),
 }
 

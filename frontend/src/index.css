@@ -1,30 +1,91 @@
 @import url("https://fonts.googleapis.com/css2?family=Assistant:wght@400;500;600;700&display=swap");
 @import "tailwindcss";
 
-:root {
-  --brand: #3e87b7;
-  --brand-dark: #2f6a91;
-  --ink: #033555;
-  --bg: #ffffff;
-  --surface: #f4f8fb;
-  --border: #dde6ed;
-  --bubble-bot: #f4f8fb;
-  --bubble-user: #3e87b7;
+/*
+ * Design tokens for the L3 staff dashboard. Mirrors the palette that was
+ * already live across the components (hardcoded hex literals) — this block
+ * is the source of truth going forward; components consume it via
+ * Tailwind's generated utilities (bg-ink, text-primary, border-border,
+ * etc.) instead of arbitrary-value hex classes.
+ */
+@theme {
+  /* Ink — navy text/chrome, darkest to faintest */
+  --color-ink: #033555;
+  --color-ink-muted: #3e87b7;
+  --color-ink-subtle: #5b7b8f;
+  --color-ink-faint: #8fb7d6;
 
-  color-scheme: light dark;
-}
+  /* Primary — the de-facto action color across the app */
+  --color-primary: #21c2f8;
+  --color-primary-hover: #0fb3ea;
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --brand: #5ea4d6;
-    --brand-dark: #3e87b7;
-    --ink: #e7eef4;
-    --bg: #0c1720;
-    --surface: #13232f;
-    --border: #1f3441;
-    --bubble-bot: #13232f;
-    --bubble-user: #2f6a91;
-  }
+  /* Surfaces & borders — collapsed from four near-identical tints to two */
+  --color-surface: #f5fafe;
+  --color-surface-raised: #fbfdff;
+  --color-border: #dfebfa;
+  --color-border-subtle: #f0f6fb;
+
+  /* Success — collapsed from three greens used for the same "saved/handled" idea */
+  --color-success: #1b7a43;
+  --color-success-bg: #e7f9ee;
+  --color-success-hover: #219653;
+
+  /* Danger */
+  --color-danger: #c6431e;
+  --color-danger-bg: #fdede9;
+  --color-danger-border: #f5d6cc;
+  --color-danger-hover: #a8371a;
+
+  /* Warning — dark-amber text for inline agent-warning copy */
+  --color-warning: #8a5b1f;
+
+  /* Ink hover — dark-navy CTA hover (e.g. the composer send button) */
+  --color-ink-hover: #0a4a70;
+
+  /* Sidebar — light-on-dark text/label color for the navy sidebar rail */
+  --color-sidebar-text: #c7ddee;
+
+  /* Small categorical accent set — nav/brand dots, one per section, no
+     other semantic meaning. Blue/green reuse primary/success. */
+  --color-accent-red: #e4572e;
+  --color-accent-orange: #f2994a;
+  --color-accent-yellow: #f2c94c;
+
+  /* Print sheet only — fixed to match the real printed monthly-hours PDF's
+     five color bands and true-black chrome; independent of the app's
+     on-screen palette above, do not reuse elsewhere. */
+  --color-print-ink: #1a1a1a;
+  --color-print-border: #333333;
+  --color-print-closed-bg: #f5f5f5;
+  --color-print-pool-bg: #dff3e1;
+  --color-print-pool-border: #b7e4bc;
+  --color-print-events-bg: #fdf6d8;
+  --color-print-events-border: #f0e4a0;
+  --color-print-separate-bg: #fbe1ee;
+  --color-print-separate-border: #f0beda;
+  --color-print-announcements-bg: #f3f0ff;
+  --color-print-announcements-border: #ddd3ff;
+
+  /*
+   * Suggestion violet — RESERVED for the AI agent's proposal UI only.
+   * Violet is used nowhere else in this app's palette, so "this is a
+   * proposal, not yet real" reads at a glance the moment it appears
+   * anywhere on screen. Do not reuse these for anything else.
+   */
+  --color-suggestion: #7c5cfc;
+  --color-suggestion-bg: #f3f0ff;
+  --color-suggestion-border: #c9bbff;
+
+  /* Type scale — collapses the half-pixel arbitrary sizes that had
+     accumulated (10.5/11/11.5/12/12.5/13/13.5/14.5/15px) into six steps. */
+  --text-2xs: 11px;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-2xl: 24px;
+
+  --font-sans: "Assistant", system-ui, sans-serif;
 }
 
 body {
@@ -34,4 +95,30 @@ body {
 
 #root {
   min-height: 100svh;
+}
+
+/*
+ * Default focus-visible ring for every interactive element. Specific
+ * components (e.g. SuggestionControls' approve/reject buttons) override
+ * this with their own focus-visible:outline-* utility, which wins on
+ * specificity — this rule is only the fallback for everything else.
+ */
+@keyframes suggestion-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes section-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+a:focus-visible,
+[tabindex]:not([tabindex="-1"]):focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
 }

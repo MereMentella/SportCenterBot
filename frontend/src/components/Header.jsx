@@ -1,12 +1,12 @@
 import { useRole } from '../RoleContext'
 
-const dots = ['#E4572E', '#F2994A', '#F2C94C', '#27AE60']
+const dots = ['var(--color-accent-red)', 'var(--color-accent-orange)', 'var(--color-accent-yellow)', 'var(--color-success)']
 
 export default function Header() {
   const { roleInfo, toggleRole } = useRole()
 
   return (
-    <div className="flex h-17 shrink-0 items-center justify-between gap-6 border-b border-[#DFEBFA] px-6">
+    <div className="flex h-17 shrink-0 items-center justify-between gap-6 border-b border-border px-6">
       <div className="flex min-w-65 items-center gap-3">
         <div className="flex gap-1">
           {dots.map((c) => (
@@ -15,7 +15,7 @@ export default function Header() {
         </div>
         <div>
           <div className="text-base font-extrabold leading-tight">מרכז ספורט מודיעין</div>
-          <div className="text-xs leading-tight text-[#3E87B7]">מערכת ניהול · L3</div>
+          <div className="text-xs leading-tight text-ink-muted">מערכת ניהול · L3</div>
         </div>
       </div>
 
@@ -23,7 +23,7 @@ export default function Header() {
         <input
           type="text"
           placeholder="חיפוש בפניה, לקוח, מדיניות..."
-          className="h-9.5 w-full rounded-[10px] border border-[#DFEBFA] bg-[#F7FBFE] px-3.5 text-sm text-[#033555] outline-none"
+          className="h-9.5 w-full rounded-[10px] border border-border bg-surface-raised px-3.5 text-sm text-ink"
         />
       </div>
 
@@ -31,19 +31,19 @@ export default function Header() {
         <button
           onClick={toggleRole}
           title="החלף תפקיד (הדגמה בלבד, ללא התחברות אמיתית)"
-          className="rounded-lg border border-[#DFEBFA] bg-[#F5FAFE] px-3 py-1.5 text-[11.5px] font-bold text-[#3E87B7] hover:bg-[#DFEBFA]"
+          className="rounded-lg border border-border bg-surface px-3 py-1.5 text-2xs font-bold text-ink-muted hover:bg-border"
         >
           תפקיד: {roleInfo.label} ⇄
         </button>
-        <div className="relative h-9 w-9 rounded-[10px] border border-[#DFEBFA] bg-[#F7FBFE] hover:bg-[#DFEBFA]">
-          <div className="absolute left-2.25 top-2 h-1.25 w-1.25 rounded-full bg-[#21C2F8]" />
+        <div className="relative h-9 w-9 rounded-[10px] border border-border bg-surface-raised hover:bg-border">
+          <div className="absolute left-2.25 top-2 h-1.25 w-1.25 rounded-full bg-primary" />
         </div>
         <div className="flex items-center gap-2.5">
           <div className="text-right">
-            <div className="text-[13px] font-bold">{roleInfo.name}</div>
-            <div className="text-[11px] text-[#3E87B7]">{roleInfo.label}</div>
+            <div className="text-sm font-bold">{roleInfo.name}</div>
+            <div className="text-2xs text-ink-muted">{roleInfo.label}</div>
           </div>
-          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#DFEBFA] text-[13px] font-bold">
+          <div className="flex h-9 w-9 items-center justify-center rounded-full bg-border text-sm font-bold">
             {roleInfo.initials}
           </div>
         </div>

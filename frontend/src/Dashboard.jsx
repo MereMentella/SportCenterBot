@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { RoleProvider } from './RoleContext'
-import { PendingProposalProvider } from './PendingProposalContext'
+import { PendingProposalProvider, prefersReducedMotion } from './PendingProposalContext'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
 import AgentPanel from './components/AgentPanel'
@@ -36,7 +36,7 @@ export default function Dashboard() {
       <PendingProposalProvider onApplied={handleApplied}>
         <div
           dir="rtl"
-          className="flex h-svh flex-col overflow-hidden bg-white text-[#033555]"
+          className="flex h-svh flex-col overflow-hidden bg-white text-ink"
         >
           <Header />
           <div className="flex flex-1 flex-row overflow-hidden">
@@ -47,7 +47,12 @@ export default function Dashboard() {
               onJumpToSection={setActiveSection}
             />
             <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
-              <ActiveSection key={`${activeSection}-${dataVersion}`} />
+              <div
+                key={`${activeSection}-${dataVersion}`}
+                className={prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'}
+              >
+                <ActiveSection />
+              </div>
             </div>
           </div>
         </div>

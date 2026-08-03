@@ -1,10 +1,12 @@
 """
 rule_bot.py
 
-The ₪500 tier: a rule-based Telegram bot with zero AI. Serves the same
-Drive-synced knowledge_base/ as the smart bot, via a two-level topic/section
-menu plus a Hebrew keyword matcher, so every answer is a short, specific
-excerpt rather than a whole KB file. Runs standalone under its own
+The ₪500 tier: a rule-based Telegram bot with zero AI. Reads its own local
+knowledge_base/ (a manually-maintained copy, not Drive-synced — this bot's
+menu structure is code, so only editing the code can change what it serves)
+via a two-level topic/section menu plus a Hebrew keyword matcher, so every
+answer is a short, specific excerpt rather than a whole KB file. Fully
+standalone from the smart bot (bot_core/drive_sync/app.py) — its own
 BotFather token (RULE_BOT_TOKEN) so it can live side by side with
 telegram_bot.py.
 """
@@ -19,7 +21,7 @@ import unicodedata
 
 from dotenv import load_dotenv
 
-load_dotenv()
+load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 # pyrefly: ignore [missing-import]
 from telegram import KeyboardButton, ReplyKeyboardMarkup, Update
@@ -32,16 +34,20 @@ from telegram.ext import (
     filters,
 )
 
-import bot_core
-import drive_sync
-
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
 logger = logging.getLogger(__name__)
 
-SYNC_INTERVAL_SECONDS = 300
+KNOWLEDGE_BASE_FOLDER = os.path.join(os.path.dirname(__file__), "knowledge_base")
 RECEPTION_PHONE = "08-6223399"
+
+
+def load_file(path):
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    return None
 
 # Words that don't point at a topic on their own, so they never score a match.
 STOPWORDS = {
@@ -222,7 +228,7 @@ def build_index():
     question to fallback. The general recurring hours stay in each facility file.
     """
     result = []
-    folder = bot_core.KNOWLEDGE_BASE_FOLDER
+    folder = KNOWLEDGE_BASE_FOLDER
     if not os.path.isdir(folder):
         return result
     for filename in sorted(os.listdir(folder)):
@@ -230,7 +236,7 @@ def build_index():
             continue
         if filename.startswith("לוח_זמנים"):
             continue
-        content = bot_core.load_file(os.path.join(folder, filename))
+        content = load_file(os.path.join(folder, filename))
         if not content:
             continue
         stem = filename[: -len(".txt")]
@@ -500,27 +506,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await send_typed(context, chat_id, FALLBACK_TEXT, topic_keyboard())
 
 
-async def check_for_knowledge_updates(context: ContextTypes.DEFAULT_TYPE):
-    global topics
-    try:
-        changed = drive_sync.sync_all()
-    except Exception as e:
-        logger.error(f"Drive sync failed: {e}")
-        return
-    if not changed:
-        return
-    topics = build_index()
-    sessions.clear()
-    logger.info(f"Knowledge base changed in Drive — index rebuilt ({len(topics)} topics).")
-
-
 def main():
     global topics
-    try:
-        drive_sync.sync_all()
-    except Exception as e:
-        print(f"⚠️  Initial Drive sync failed, using local files as-is: {e}")
-
     topics = build_index()
     if not topics:
         print("Error: knowledge_base/ is empty — nothing to serve.")
@@ -537,14 +524,10 @@ def main():
     application.add_handler(CommandHandler("menu", menu_command))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
-    application.job_queue.run_repeating(
-        check_for_knowledge_updates, interval=SYNC_INTERVAL_SECONDS, first=SYNC_INTERVAL_SECONDS
-    )
-
     print("=" * 60)
     section_count = sum(len(t["sections"]) for t in topics)
     print(f"Rule-based Sport Center Bot started — {len(topics)} topics, {section_count} sections.")
-    print(f"Checking Drive for knowledge base updates every {SYNC_INTERVAL_SECONDS} seconds.")
+    print("Knowledge base is local and static — edit dumb_bot/knowledge_base/*.txt and restart to update it.")
     print("Bot is now listening for messages... Press Ctrl+C to exit.")
     print("=" * 60)
 

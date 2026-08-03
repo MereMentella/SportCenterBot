@@ -206,6 +206,7 @@ def log_complaint(
     customer_id="",
     customer_phone="",
     log_category="",
+    logged_by=None,
 ):
     """
     Appends one row, shaped like the real פניות ציבור form, to the Complaints
@@ -216,6 +217,12 @@ def log_complaint(
     `category` is the bot's internal 7-way category (kept for the fallback
     log); the sheet's תחום column uses `log_category` (חד"כ/בריכה/אחר),
     falling back to a mapping from `category` if the model didn't set it.
+
+    `logged_by` overrides the שם הקופאי\\המטפל column, which otherwise always
+    reads BOT_AUTHOR ("בוט") — the member-chat path (/ask) never passes this,
+    so a bot-logged complaint keeps saying "בוט"; the staff-facing
+    complaint_create agent action passes "קבלה" so a manually-logged row
+    doesn't misattribute itself to the bot.
     """
     # Whitelist the sheet's 3-way תחום values; models sometimes garble חד"כ
     # (e.g. 'חדכה'), so anything invalid falls back to the internal category.
@@ -229,7 +236,7 @@ def log_complaint(
         customer_id,                                # מספר לקוח/ ת.ז
         _format_phone(customer_phone),              # טלפון הלקוח
         datetime.datetime.now().strftime("%d/%m"),  # תאריך הפניה (today, automatic)
-        BOT_AUTHOR,                                 # שם הקופאי\המטפל — always the bot
+        logged_by or BOT_AUTHOR,                    # שם הקופאי\המטפל
         details,                                    # פירוט הפנייה/ תלונה
         log_category,                               # חד"כ/ בריכה/ אחר
         "", "", "", "",                             # resolution cols — filled by whoever handles it

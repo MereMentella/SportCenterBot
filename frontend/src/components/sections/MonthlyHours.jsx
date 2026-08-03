@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { getSchedule, publishSchedule, saveSchedule } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
+import SchedulePrintSheet from '../SchedulePrintSheet'
+import { resolveDay, serializeEntries, parseEntries } from '../../scheduleUtils'
 
 const HEBREW_WEEKDAYS = { 0: 'ראשון', 1: 'שני', 2: 'שלישי', 3: 'רביעי', 4: 'חמישי', 5: 'שישי', 6: 'שבת' }
 
@@ -10,7 +12,7 @@ function ScheduleSuggestion({ proposal, pending, spanClass = 'col-span-4' }) {
   useEffect(() => scrollToAnchor(ref.current), [])
   return (
     <div ref={ref} className={`${spanClass} rounded-lg border px-3 py-2.5`} style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}>
-      <div className="text-[12.5px]"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
+      <div className="text-xs"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
       <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
     </div>
   )
@@ -30,47 +32,84 @@ function isoDate(d) {
   return d.toISOString().slice(0, 10)
 }
 
-function DayEditor({ date, weekdayDefault, exception, onSave, onClose }) {
-  const [pool, setPool] = useState(exception?.pool ?? weekdayDefault.pool ?? '')
-  const [gym, setGym] = useState(exception?.gym ?? weekdayDefault.gym ?? '')
-  const [note, setNote] = useState(exception?.note ?? '')
-  const [closed, setClosed] = useState(exception?.closed ?? false)
+function EntryList({ entries }) {
+  return <>{entries.map((e) => (e.time ? `${e.label} ${e.time}` : e.label)).join(', ')}</>
+}
+
+function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
+  const resolved = resolveDay(weekdayDefault, exception)
+  const [pool, setPool] = useState(resolved.pool)
+  const [gym, setGym] = useState(resolved.gym)
+  const [closed, setClosed] = useState(resolved.closed)
+  const [announcementsText, setAnnouncementsText] = useState(serializeEntries(resolved.announcements))
+  const [separateText, setSeparateText] = useState(serializeEntries(resolved.separate))
+  const [eventsText, setEventsText] = useState(serializeEntries(resolved.events))
 
   return (
-    <div className="col-span-4 rounded-xl border border-[#21C2F8] bg-[#F5FAFE] p-3.5">
+    <div className="col-span-4 rounded-xl border border-primary bg-surface p-3.5">
       <div className="mb-2 flex items-center gap-2">
         <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} />
-        <span className="text-[12.5px] font-bold">סגור ביום זה</span>
+        <span className="text-sm font-bold">סגור ביום זה</span>
       </div>
       {!closed && (
         <div className="mb-2 flex gap-2">
           <input
-            className="w-32 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[12.5px]"
+            className="w-32 rounded-lg border border-border px-2 py-1 text-sm tabular-nums"
             placeholder="שעות בריכה"
             value={pool}
             onChange={(e) => setPool(e.target.value)}
           />
           <input
-            className="w-32 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[12.5px]"
+            className="w-32 rounded-lg border border-border px-2 py-1 text-sm tabular-nums"
             placeholder="שעות חדר כושר"
             value={gym}
             onChange={(e) => setGym(e.target.value)}
           />
         </div>
       )}
+      <label className="mb-1 block text-2xs font-bold text-ink-subtle">הודעות ליום זה</label>
       <input
-        className="mb-2 w-full rounded-lg border border-[#DFEBFA] px-2 py-1 text-[12.5px]"
-        placeholder="הערה (למשל: רחצה נפרדת - נשים 13:00-15:00)"
-        value={note}
-        onChange={(e) => setNote(e.target.value)}
+        className="mb-2 w-full rounded-lg border border-border px-2 py-1 text-sm"
+        placeholder='למשל: צום י"ז בתמוז'
+        value={announcementsText}
+        onChange={(e) => setAnnouncementsText(e.target.value)}
       />
+      {!closed && (
+        <>
+          <label className="mb-1 block text-2xs font-bold text-ink-subtle">רחצה נפרדת</label>
+          <input
+            className="mb-2 w-full rounded-lg border border-border px-2 py-1 text-sm"
+            placeholder="נשים 13:00-15:00; גברים 19:00-22:00 — השאירו ריק אם אין רחצה נפרדת היום"
+            value={separateText}
+            onChange={(e) => setSeparateText(e.target.value)}
+          />
+          <label className="mb-1 block text-2xs font-bold text-ink-subtle">אירועים (אימוני שחייה, אירובי מים, קייטנה)</label>
+          <input
+            className="mb-2 w-full rounded-lg border border-border px-2 py-1 text-sm"
+            placeholder="אימוני שחייה 16:00-22:00; אירובי מים 07:00-07:45"
+            value={eventsText}
+            onChange={(e) => setEventsText(e.target.value)}
+          />
+        </>
+      )}
       <div className="flex gap-2">
         <button
           onClick={() => {
-            onSave(closed ? { closed: true, note } : { pool, gym, note })
+            const announcements = parseEntries(announcementsText)
+            onSave(
+              closed
+                ? { closed: true, announcements }
+                : {
+                    pool,
+                    gym,
+                    announcements,
+                    separate: parseEntries(separateText),
+                    events: parseEntries(eventsText),
+                  }
+            )
             onClose()
           }}
-          className="rounded-lg bg-[#033555] px-3 py-1.5 text-[12px] font-bold text-white"
+          className="rounded-lg bg-ink px-3 py-1.5 text-xs font-bold text-white"
         >
           שמור חריגה
         </button>
@@ -79,11 +118,11 @@ function DayEditor({ date, weekdayDefault, exception, onSave, onClose }) {
             onSave(null) // clear exception, back to weekly default
             onClose()
           }}
-          className="rounded-lg border border-[#DFEBFA] px-3 py-1.5 text-[12px] font-bold text-[#5b7b8f]"
+          className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold text-ink-subtle"
         >
           אפס לברירת מחדל
         </button>
-        <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-[12px] font-bold text-[#5b7b8f]">
+        <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-xs font-bold text-ink-subtle">
           ביטול
         </button>
       </div>
@@ -97,6 +136,7 @@ export default function MonthlyHours() {
   const [error, setError] = useState(null)
   const [editingDate, setEditingDate] = useState(null)
   const [saveMsg, setSaveMsg] = useState(null)
+  const [printing, setPrinting] = useState(false)
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
   useEffect(() => {
@@ -105,8 +145,8 @@ export default function MonthlyHours() {
       .catch((e) => setError(e.message))
   }, [])
 
-  if (error) return <div className="text-[13.5px] text-[#C6431E]">שגיאה: {error}</div>
-  if (!schedule) return <div className="text-[13.5px] text-[#5b7b8f]">טוען לוח זמנים...</div>
+  if (error) return <div className="text-base text-danger">שגיאה: {error}</div>
+  if (!schedule) return <div className="text-base text-ink-subtle">טוען לוח זמנים...</div>
 
   const days = daysInRange(schedule.start_date, schedule.end_date)
 
@@ -118,23 +158,21 @@ export default function MonthlyHours() {
       : null
   const weeklyDefaultAnchorIso = weeklyDefaultAnchorDate ? isoDate(weeklyDefaultAnchorDate) : null
 
-  function setException(dateIso, value) {
-    setSchedule((prev) => {
-      const next = structuredClone(prev)
-      if (value === null) {
-        delete next.exceptions[dateIso]
-      } else {
-        next.exceptions[dateIso] = value
-      }
-      return next
-    })
-    setSaveMsg(null)
-  }
-
-  async function handleSaveDraft() {
+  // Manual day edits autosave immediately (draft-only — does NOT publish;
+  // see handlePublish). Compute `next` explicitly rather than reading
+  // `schedule` state after setSchedule, so the save always persists exactly
+  // what's about to render, not a stale closure.
+  async function setException(dateIso, value) {
+    const next = structuredClone(schedule)
+    if (value === null) {
+      delete next.exceptions[dateIso]
+    } else {
+      next.exceptions[dateIso] = value
+    }
+    setSchedule(next)
     try {
-      await saveSchedule(schedule)
-      setSaveMsg('טיוטה נשמרה')
+      await saveSchedule(next)
+      setSaveMsg('נשמר')
     } catch (e) {
       setError(e.message)
     }
@@ -152,34 +190,35 @@ export default function MonthlyHours() {
 
   return (
     <div>
+      {printing && <SchedulePrintSheet schedule={schedule} onClose={() => setPrinting(false)} />}
       <div className="mb-1 flex items-center justify-between">
         <h1 className="m-0 text-2xl font-extrabold">
           טבלת שעות חודשית — {schedule.hebrew_month} {schedule.year}
         </h1>
         <div className="flex items-center gap-2">
-          {saveMsg && <span className="text-[12.5px] font-bold text-[#1f8a44]">✓ {saveMsg}</span>}
+          {saveMsg && <span className="text-sm font-bold text-success">✓ {saveMsg}</span>}
+          <button
+            onClick={() => setPrinting(true)}
+            className="rounded-lg bg-ink px-3.5 py-2 text-sm font-bold text-white hover:opacity-90"
+          >
+            הדפסה / PDF
+          </button>
           <a
             href="/api/schedule/export"
-            className="rounded-lg border border-[#DFEBFA] bg-white px-3.5 py-2 text-[12.5px] font-bold text-[#3E87B7] hover:bg-[#F5FAFE]"
+            className="rounded-lg border border-border bg-white px-3.5 py-2 text-sm font-bold text-ink-muted hover:bg-surface"
           >
-            ייצוא
+            ייצוא טקסט (לבוט)
           </a>
           <button
-            onClick={handleSaveDraft}
-            className="rounded-lg border border-[#DFEBFA] bg-white px-3.5 py-2 text-[12.5px] font-bold text-[#3E87B7] hover:bg-[#F5FAFE]"
-          >
-            שמור טיוטה
-          </button>
-          <button
             onClick={handlePublish}
-            className="rounded-lg bg-[#21C2F8] px-3.5 py-2 text-[12.5px] font-bold text-[#033555] hover:bg-[#0fb3ea]"
+            className="rounded-lg bg-primary px-3.5 py-2 text-sm font-bold text-ink hover:bg-primary-hover"
           >
             פרסם ועדכן את הבוט
           </button>
         </div>
       </div>
-      <p className="m-0 mb-5 text-[13.5px] text-[#3E87B7]">
-        ברירת המחדל מבוססת על שעות השבוע הרגילות — עריכה נדרשת רק לימים שחורגים ממנה. "פרסם" שולח את הלוח לבוט; "שמור טיוטה" שומר בלי לעדכן אותו.
+      <p className="m-0 mb-5 text-base text-ink-muted">
+        ברירת המחדל מבוססת על שעות השבוע הרגילות — עריכה נדרשת רק לימים שחורגים ממנה. עריכות ימים נשמרות אוטומטית כטיוטה; "פרסם" שולח את הלוח הנוכחי לבוט.
       </p>
 
       {proposal?.anchor?.kind === 'schedule_publish' && (
@@ -188,9 +227,9 @@ export default function MonthlyHours() {
         </div>
       )}
 
-      <div className="overflow-hidden rounded-2xl border border-[#DFEBFA] bg-white">
+      <div className="overflow-hidden rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
         <div
-          className="grid gap-2 bg-[#F5FAFE] px-4.5 py-3 text-[11.5px] font-bold text-[#3E87B7]"
+          className="grid gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted"
           style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}
         >
           <div>תאריך</div>
@@ -204,38 +243,46 @@ export default function MonthlyHours() {
           const weekdayDefault = schedule.weekly_defaults[String((weekday + 6) % 7)] || {}
           const exception = schedule.exceptions[iso]
           const isEditing = editingDate === iso
+          const resolved = resolveDay(weekdayDefault, exception)
 
           return (
-            <div key={iso} className="grid gap-2 border-t border-[#F0F6FB] px-4.5 py-3 text-[13px]" style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}>
-              <div className="font-semibold">{d.getDate()}.{d.getMonth() + 1}</div>
-              <div className="text-[#5b7b8f]">{HEBREW_WEEKDAYS[weekday]}</div>
+            <div key={iso} className="grid gap-2 border-t border-border-subtle px-4.5 py-3 text-sm" style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}>
+              <div className="font-semibold tabular-nums">{d.getDate()}.{d.getMonth() + 1}</div>
+              <div className="text-ink-subtle">{HEBREW_WEEKDAYS[weekday]}</div>
               <div>
-                {exception ? (
-                  exception.closed ? (
-                    <span className="font-bold text-[#C6431E]">סגור{exception.note ? ` — ${exception.note}` : ''}</span>
-                  ) : (
-                    <span className="font-bold text-[#033555]">
-                      בריכה {exception.pool || weekdayDefault.pool} · חדר כושר {exception.gym || weekdayDefault.gym}
-                      {exception.note && <span className="ms-2 font-normal text-[#5b7b8f]">{exception.note}</span>}
-                    </span>
-                  )
-                ) : (
-                  <span className="text-[#5b7b8f]">
-                    ברירת מחדל — בריכה {weekdayDefault.pool} · חדר כושר {weekdayDefault.gym}
+                {resolved.closed ? (
+                  <span className="font-bold text-danger">
+                    סגור{resolved.announcements.length > 0 && <> — <EntryList entries={resolved.announcements} /></>}
                   </span>
+                ) : (
+                  <div>
+                    <span className="font-bold text-ink tabular-nums">
+                      בריכה {resolved.pool || '—'} · חדר כושר {resolved.gym || '—'}
+                    </span>
+                    {resolved.announcements.length > 0 && (
+                      <div className="text-2xs text-ink-subtle"><EntryList entries={resolved.announcements} /></div>
+                    )}
+                    {resolved.separate.length > 0 ? (
+                      <div className="text-2xs text-ink-subtle">רחצה נפרדת - <EntryList entries={resolved.separate} /></div>
+                    ) : resolved.separateExplicit ? (
+                      <div className="text-2xs text-ink-subtle">אין רחצה נפרדת</div>
+                    ) : null}
+                    {resolved.events.length > 0 && (
+                      <div className="text-2xs text-ink-subtle"><EntryList entries={resolved.events} /></div>
+                    )}
+                  </div>
                 )}
               </div>
               <div>
                 <button
                   onClick={() => setEditingDate(isEditing ? null : iso)}
-                  className="rounded-lg border border-[#DFEBFA] bg-[#F5FAFE] px-2.5 py-1 text-[11px] font-bold text-[#3E87B7] hover:bg-[#DFEBFA]"
+                  className="rounded-lg border border-border bg-surface px-2.5 py-1 text-2xs font-bold text-ink-muted hover:bg-border"
                 >
                   ערוך
                 </button>
               </div>
               {isEditing && (
                 <DayEditor
-                  date={iso}
                   weekdayDefault={weekdayDefault}
                   exception={exception}
                   onSave={(value) => setException(iso, value)}

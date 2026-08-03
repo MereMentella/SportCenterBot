@@ -297,6 +297,62 @@ def test_schedule_day_set_apply_is_draft_only(sandbox):
     assert updated["exceptions"][ctx["start_date"]]["closed"] is True
 
 
+def test_schedule_day_set_events_and_separate_apply(sandbox):
+    a = action("schedule_day_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({
+        "date": ctx["start_date"],
+        "events": "אימוני שחייה 16:00-22:00; אירובי מים 07:00-07:45",
+        "separate": "נשים 13:00-15:00",
+    }, ctx)
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["exceptions"][ctx["start_date"]]
+    assert entry["events"] == [{"label": "אימוני שחייה", "time": "16:00-22:00"}, {"label": "אירובי מים", "time": "07:00-07:45"}]
+    assert entry["separate"] == [{"label": "נשים", "time": "13:00-15:00"}]
+
+
+def test_schedule_day_set_empty_string_clears_category_explicitly(sandbox):
+    """An empty string means "אין רחצה נפרדת" — an explicit negative, not
+    "field not touched" (that's what omitting the param entirely means)."""
+    a = action("schedule_day_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"date": ctx["start_date"], "separate": ""}, ctx)
+    assert resolved["separate"] == []
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["exceptions"][ctx["start_date"]]
+    assert entry["separate"] == []
+
+
+def test_schedule_day_set_omitted_field_leaves_category_untouched(sandbox):
+    a = action("schedule_day_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"date": ctx["start_date"], "pool": "07:00-20:00"}, ctx)
+    assert resolved["separate"] is None
+    assert resolved["events"] is None
+
+
+def test_schedule_day_set_note_folds_into_announcements(sandbox):
+    """note is a convenience alias — schedule_render only ever reads
+    `announcements`, so a plain note must land there, not as a bare `note`
+    key the renderer would silently ignore."""
+    a = action("schedule_day_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"date": ctx["start_date"], "closed": True, "note": "חג"}, ctx)
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["exceptions"][ctx["start_date"]]
+    assert entry.get("announcements") == [{"label": "חג"}]
+    assert "note" not in entry
+
+
+def test_schedule_day_set_preview_reflects_new_categories(sandbox):
+    a = action("schedule_day_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"date": ctx["start_date"], "events": "אירובי מים 07:00-07:45"}, ctx)
+    preview = a.preview(resolved, ctx)
+    assert "אירובי מים" in preview["after"]
+    assert "07:00-07:45" in preview["after"]
+
+
 # ---------- schedule_weekly_default_set ----------
 
 def test_schedule_weekly_default_set_rejects_bad_weekday_name(sandbox):
@@ -311,6 +367,65 @@ def test_schedule_weekly_default_set_requires_at_least_one_field(sandbox):
     ctx = schedule_render.load_schedule()
     with pytest.raises(agent_actions.AgentValidationError):
         a.validate({"weekday_name": "ראשון"}, ctx)
+
+
+def test_schedule_weekly_default_set_accepts_events_only():
+    """A weekly default update naming only a recurring event, no pool/gym
+    hours, must be accepted — this is exactly the "every Monday there's
+    water aerobics" case, which has no hours to set at all."""
+    a = action("schedule_weekly_default_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"weekday_name": "שני", "events": "אירובי מים 07:00-07:45"}, ctx)
+    assert resolved["events"] == [{"label": "אירובי מים", "time": "07:00-07:45"}]
+
+
+def test_schedule_weekly_default_set_events_apply(sandbox):
+    a = action("schedule_weekly_default_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"weekday_name": "שני", "events": "אירובי מים 07:00-07:45"}, ctx)
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["weekly_defaults"]["0"]
+    assert entry["events"] == [{"label": "אירובי מים", "time": "07:00-07:45"}]
+
+
+# ---------- schedule_day_entry_set ----------
+
+def test_schedule_day_entry_set_rejects_unknown_category():
+    a = action("schedule_day_entry_set")
+    ctx = schedule_render.load_schedule()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"date": ctx["start_date"], "category": "משהו אחר", "entries": "x"}, ctx)
+
+
+def test_schedule_day_entry_set_apply_writes_only_that_category(sandbox):
+    a = action("schedule_day_entry_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate(
+        {"date": ctx["start_date"], "category": "אירועים", "entries": "אימוני שחייה 16:00-22:00"}, ctx
+    )
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["exceptions"][ctx["start_date"]]
+    assert entry["events"] == [{"label": "אימוני שחייה", "time": "16:00-22:00"}]
+    assert "separate" not in entry and "announcements" not in entry
+
+
+def test_schedule_day_entry_set_empty_entries_clears_category(sandbox):
+    a = action("schedule_day_entry_set")
+    ctx = schedule_render.load_schedule()
+    resolved = a.validate({"date": ctx["start_date"], "category": "רחצה נפרדת", "entries": ""}, ctx)
+    assert resolved["entries"] == []
+    a.apply(resolved)
+    entry = schedule_render.load_schedule()["exceptions"][ctx["start_date"]]
+    assert entry["separate"] == []
+
+
+def test_schedule_day_entry_set_rejects_on_closed_day(sandbox):
+    a = action("schedule_day_entry_set")
+    ctx = schedule_render.load_schedule()
+    day_a = action("schedule_day_set")
+    day_a.apply(day_a.validate({"date": ctx["start_date"], "closed": True}, ctx))
+    with pytest.raises(ValueError):
+        a.apply(a.validate({"date": ctx["start_date"], "category": "אירועים", "entries": "x 10:00-11:00"}, ctx))
 
 
 # ---------- complaint actions (mocked sheets_write, no network) ----------
@@ -341,17 +456,28 @@ def test_complaint_resolve_apply_writes_resolution(fake_complaints):
     rows, calls = fake_complaints
     a = action("complaint_resolve")
     entries, allowed = _complaint_ctx(rows)
-    resolved = a.validate({"complaint_index": 0, "resolution_note": "טופל בטלפון"}, (entries, allowed))
+    resolved = a.validate({"complaint_index": 0, "customer_name": "בדיקה", "resolution_note": "טופל בטלפון"}, (entries, allowed))
     a.apply(resolved)
     assert calls[-1][0] == 5
     assert calls[-1][1]["resolution"] == "טופל בטלפון"
+
+
+def test_complaint_resolve_rejects_name_mismatch(fake_complaints):
+    """The core guard against the misrouting hazard: an index that's
+    technically 'allowed' (it was shown to the model) but paired with a
+    name that doesn't match the actual row must still be rejected."""
+    rows, calls = fake_complaints
+    a = action("complaint_resolve")
+    entries, allowed = _complaint_ctx(rows)
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"complaint_index": 0, "customer_name": "מישהו אחר לגמרי"}, (entries, allowed))
 
 
 def test_complaint_apply_detects_staleness(fake_complaints, monkeypatch):
     rows, calls = fake_complaints
     a = action("complaint_resolve")
     entries, allowed = _complaint_ctx(rows)
-    resolved = a.validate({"complaint_index": 0}, (entries, allowed))
+    resolved = a.validate({"complaint_index": 0, "customer_name": "בדיקה"}, (entries, allowed))
     # Row content changed since propose (customer complained about something else).
     monkeypatch.setattr("sheets_write.get_complaints", lambda: [
         {"row": 5, "customer_name": "בדיקה", "customer_phone": "050-0000000",
@@ -366,7 +492,69 @@ def test_complaint_edit_details_requires_nonempty_text(fake_complaints):
     a = action("complaint_edit_details")
     entries, allowed = _complaint_ctx(rows)
     with pytest.raises(agent_actions.AgentValidationError):
-        a.validate({"complaint_index": 0, "details": "   "}, (entries, allowed))
+        a.validate({"complaint_index": 0, "customer_name": "בדיקה", "details": "   "}, (entries, allowed))
+
+
+# ---------- complaint_create ----------
+
+def test_complaint_create_requires_valid_phone():
+    a = action("complaint_create")
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"customer_name": "יוסי", "customer_phone": "123", "details": "רוצה לבטל מנוי"}, None)
+
+
+def test_complaint_create_preview_shows_no_existing_row():
+    a = action("complaint_create")
+    resolved = a.validate(
+        {"customer_name": "יוסי כהן", "customer_phone": "054-1234567", "details": "רוצה לבטל מנוי"}, None
+    )
+    preview = a.preview(resolved, None)
+    assert "אין פנייה כזו" in preview["before"]
+    assert "יוסי כהן" in preview["after"]
+
+
+def test_complaint_create_apply_logs_with_reception_author(monkeypatch):
+    a = action("complaint_create")
+    resolved = a.validate(
+        {"customer_name": "יוסי כהן", "customer_phone": "054-1234567", "details": "רוצה לבטל מנוי"}, None
+    )
+    monkeypatch.setattr("sheets_write.get_complaints", lambda: [])
+    calls = []
+    monkeypatch.setattr(
+        "sheets_write.log_complaint",
+        lambda **kwargs: (calls.append(kwargs), (True, "Logged to Sheets"))[1],
+    )
+    result = a.apply(resolved)
+    assert result["logged"] is True
+    assert calls[0]["logged_by"] == "קבלה"
+    assert calls[0]["customer_name"] == "יוסי כהן"
+
+
+def test_complaint_create_apply_raises_on_sheets_failure(monkeypatch):
+    """Never report success on a local-fallback write — apply() must raise
+    so the UI shows a failure, not a false 'logged' confirmation."""
+    a = action("complaint_create")
+    resolved = a.validate(
+        {"customer_name": "יוסי כהן", "customer_phone": "054-1234567", "details": "רוצה לבטל מנוי"}, None
+    )
+    monkeypatch.setattr("sheets_write.get_complaints", lambda: [])
+    monkeypatch.setattr("sheets_write.log_complaint", lambda **kwargs: (False, "network error"))
+    with pytest.raises(ValueError):
+        a.apply(resolved)
+
+
+def test_complaint_create_apply_rejects_duplicate(monkeypatch):
+    a = action("complaint_create")
+    resolved = a.validate(
+        {"customer_name": "בדיקה", "customer_phone": "054-1234567", "details": "תקלה כלשהי"}, None
+    )
+    # A row with this exact name+details combination already exists.
+    monkeypatch.setattr("sheets_write.get_complaints", lambda: [
+        {"row": 5, "customer_name": "בדיקה", "customer_phone": "050-0000000",
+         "topic": "בריכה", "details": "תקלה כלשהי", "resolution": ""},
+    ])
+    with pytest.raises(ValueError):
+        a.apply(resolved)
 
 
 if __name__ == "__main__":

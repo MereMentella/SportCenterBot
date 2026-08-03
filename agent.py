@@ -45,13 +45,18 @@ import uuid
 import agent_actions
 import bot_core
 
+_GLOSSARY = """מונחים וקיצורים נפוצים בצוות (זהה אותם כפי שהם, אל תתייחס אליהם כלא מובנים):
+חד"כ / חדכ / מכון / גים = חדר כושר · שחייה / מסלולים = בריכה · פנייה / תלונה = פניות ציבור · לוח / טבלת שעות = לוח זמנים חודשי"""
+
 _ROUTER_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספורט בישראל. חבר/ת צוות הקליד/ה בעברית את הבקשה הבאה:
 
 "{staff_message}"
 
 היום: {today}
 
-בחר/י את הפעולה המתאימה ביותר מתוך הרשימה הבאה (מזהה — תיאור — דוגמה), והשב/י אך ורק ב-JSON יחיד, ללא הסבר נוסף:
+{glossary}
+
+בחר/י את הפעולה המתאימה ביותר מתוך הרשימה הבאה (מזהה — תיאור — דוגמאות), והשב/י אך ורק ב-JSON יחיד, ללא הסבר נוסף:
 
 {catalog}
 
@@ -66,6 +71,8 @@ _ROUTER_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספ
 _PARAMS_PROMPT = """חבר/ת צוות הקליד/ה: "{staff_message}"
 
 היום: {today}
+
+{glossary}
 
 זיהית שזו בקשת "{action_id}" ({action_description}). המידע האמיתי והעדכני הרלוונטי:
 
@@ -92,8 +99,11 @@ def _today_str():
 def _render_catalog():
     lines = []
     for a in agent_actions.ACTIONS.values():
-        example = a.examples[0] if a.examples else ""
-        lines.append(f'{a.id} — {a.description} — לדוגמה: "{example}"')
+        if a.examples:
+            examples = " / ".join(f'"{ex}"' for ex in a.examples)
+            lines.append(f'{a.id} — {a.description} — לדוגמה: {examples}')
+        else:
+            lines.append(f'{a.id} — {a.description}')
     return "\n".join(lines)
 
 
@@ -138,7 +148,9 @@ def propose(staff_message):
     slip-up into a 502."""
     today = _today_str()
 
-    router_prompt = _ROUTER_PROMPT.format(staff_message=staff_message, today=today, catalog=_render_catalog())
+    router_prompt = _ROUTER_PROMPT.format(
+        staff_message=staff_message, today=today, glossary=_GLOSSARY, catalog=_render_catalog()
+    )
     try:
         routed = json.loads(bot_core.judge_json(router_prompt))
     except (ValueError, TypeError):
@@ -155,6 +167,7 @@ def propose(staff_message):
         params_prompt = _PARAMS_PROMPT.format(
             staff_message=staff_message,
             today=today,
+            glossary=_GLOSSARY,
             action_id=action.id,
             action_description=action.description,
             context_block=action.render_context(ctx),

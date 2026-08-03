@@ -14,7 +14,7 @@ function ItemSuggestion({ suggestion }) {
 
   return (
     <div ref={ref} className="rounded-lg px-2.5 py-2" style={{ background: SUGGESTION_BG }}>
-      <div className="text-[12.5px]"><SuggestionDiff before={suggestion.before} after={suggestion.after} /></div>
+      <div className="text-xs"><SuggestionDiff before={suggestion.before} after={suggestion.after} /></div>
       <SuggestionControls
         warnings={suggestion.warnings}
         destructive={suggestion.destructive}
@@ -27,19 +27,59 @@ function ItemSuggestion({ suggestion }) {
   )
 }
 
-function ItemEditor({ item, onChange, suggestion }) {
+function DeleteItemButton({ onDelete, disabled }) {
+  const [confirming, setConfirming] = useState(false)
+
+  if (confirming) {
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => {
+            onDelete()
+            setConfirming(false)
+          }}
+          className="rounded-lg bg-danger px-2 py-1 text-2xs font-bold text-white hover:bg-danger-hover"
+        >
+          בטוח?
+        </button>
+        <button
+          type="button"
+          onClick={() => setConfirming(false)}
+          className="rounded-lg border border-border px-2 py-1 text-2xs font-bold text-ink-subtle"
+        >
+          ביטול
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      title={disabled ? 'יש הצעה ממתינה — אשרו או בטלו אותה קודם' : undefined}
+      onClick={() => setConfirming(true)}
+      className="shrink-0 rounded-lg border border-danger-border bg-white px-2 py-1 text-2xs font-bold text-danger hover:bg-danger-bg disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-white"
+    >
+      מחק
+    </button>
+  )
+}
+
+function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion }) {
   let row
   if (item.type === 'hours') {
     row = (
-      <div className="flex items-center gap-2 py-2 text-[13.5px]">
+      <div className="flex min-w-0 items-center gap-2 py-2 text-sm">
         <input
-          className="w-32 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[#5b7b8f]"
+          className="w-32 shrink-0 rounded-lg border border-border px-2 py-1 text-ink-subtle"
           value={item.label}
           onChange={(e) => onChange({ ...item, label: e.target.value })}
         />
-        <span className="text-[#5b7b8f]">:</span>
+        <span className="text-ink-subtle">:</span>
         <input
-          className="flex-1 rounded-lg border border-[#DFEBFA] px-2 py-1 font-bold text-[#033555]"
+          className="min-w-0 flex-1 rounded-lg border border-border px-2 py-1 font-bold text-ink tabular-nums"
           value={item.value}
           onChange={(e) => onChange({ ...item, value: e.target.value })}
         />
@@ -47,37 +87,37 @@ function ItemEditor({ item, onChange, suggestion }) {
     )
   } else if (item.type === 'price') {
     row = (
-      <div className="flex items-center gap-2 py-2 text-[13.5px]">
+      <div className="flex min-w-0 items-center gap-2 py-2 text-sm">
         <input
-          className="flex-1 rounded-lg border border-[#DFEBFA] px-2 py-1 text-[#5b7b8f]"
+          className="min-w-0 flex-1 rounded-lg border border-border px-2 py-1 text-ink-subtle"
           value={item.label}
           onChange={(e) => onChange({ ...item, label: e.target.value })}
         />
         <input
-          className="w-16 rounded-lg border border-[#DFEBFA] px-2 py-1 text-center font-bold text-[#033555]"
+          className="w-16 rounded-lg border border-border px-2 py-1 text-center font-bold text-ink tabular-nums"
           value={item.price}
           onChange={(e) => onChange({ ...item, price: e.target.value })}
         />
-        <span className="text-[11.5px] text-[#5b7b8f]">₪</span>
+        <span className="text-2xs text-ink-subtle">₪</span>
         {item.discounted !== undefined && (
           <>
-            <span className="text-[11.5px] text-[#5b7b8f]">הנחה</span>
+            <span className="text-2xs text-ink-subtle">הנחה</span>
             <input
-              className="w-16 rounded-lg border border-[#DFEBFA] px-2 py-1 text-center font-bold text-[#21C2F8]"
+              className="w-16 rounded-lg border border-border px-2 py-1 text-center font-bold text-primary tabular-nums"
               value={item.discounted}
               onChange={(e) => onChange({ ...item, discounted: e.target.value })}
             />
-            <span className="text-[11.5px] text-[#5b7b8f]">₪</span>
+            <span className="text-2xs text-ink-subtle">₪</span>
           </>
         )}
       </div>
     )
   } else {
     row = (
-      <div className="flex gap-2 py-2 text-[13.5px] leading-relaxed">
-        <span className="mt-1 font-extrabold text-[#21C2F8]">·</span>
+      <div className="flex min-w-0 gap-2 py-2 text-sm leading-relaxed">
+        <span className="mt-1 shrink-0 font-extrabold text-primary">·</span>
         <textarea
-          className="min-h-9 flex-1 resize-y rounded-lg border border-[#DFEBFA] px-2 py-1.5"
+          className="min-h-9 min-w-0 flex-1 resize-y break-words rounded-lg border border-border px-2 py-1.5"
           value={item.text}
           onChange={(e) => onChange({ ...item, text: e.target.value })}
         />
@@ -85,15 +125,24 @@ function ItemEditor({ item, onChange, suggestion }) {
     )
   }
 
+  const rowWithDelete = onDelete ? (
+    <div className="flex min-w-0 items-center gap-2">
+      <div className="min-w-0 flex-1">{row}</div>
+      <DeleteItemButton onDelete={onDelete} disabled={deleteDisabled} />
+    </div>
+  ) : (
+    row
+  )
+
   if (!suggestion) {
-    return <div className="border-b border-[#F0F6FB] last:border-0">{row}</div>
+    return <div className="border-b border-border-subtle last:border-0">{rowWithDelete}</div>
   }
   return (
     <div
-      className="rounded-lg border-b border-[#F0F6FB] last:border-0"
+      className="rounded-lg border-b border-border-subtle last:border-0"
       style={{ outline: `2px solid ${SUGGESTION_BORDER}`, outlineOffset: 2 }}
     >
-      {row}
+      {rowWithDelete}
       <ItemSuggestion suggestion={suggestion} />
     </div>
   )
@@ -108,13 +157,13 @@ function NewItemSuggestion({ proposal, pending }) {
       className="mt-1 rounded-lg border border-dashed px-2.5 py-2"
       style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}
     >
-      <div className="text-[12.5px] font-bold" style={{ color: SUGGESTION_COLOR }}>{proposal.after}</div>
+      <div className="text-xs font-bold" style={{ color: SUGGESTION_COLOR }}>{proposal.after}</div>
       <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
     </div>
   )
 }
 
-function SectionCard({ section, sectionIdx, topicIdx, onItemChange, proposal, pending }) {
+function SectionCard({ section, sectionIdx, topicIdx, onItemChange, onItemDelete, proposalPending, proposal, pending }) {
   const heading = section.headers && section.headers.length > 0 ? section.headers.join(' ') : 'כללי'
   // kb_price_set / kb_hours_set / kb_text_set / kb_item_delete all anchor on
   // an existing item with the same {topic_idx, section_idx, item_idx} shape.
@@ -123,8 +172,8 @@ function SectionCard({ section, sectionIdx, topicIdx, onItemChange, proposal, pe
     anchor?.kind === 'kb_item_new' && anchor.topic_idx === topicIdx && anchor.section_idx === sectionIdx
 
   return (
-    <div className="rounded-2xl border border-[#DFEBFA] bg-white p-5">
-      <div className="mb-3 text-[15px] font-bold">{heading}</div>
+    <div className="rounded-xl border border-border bg-white p-5 shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
+      <div className="mb-3 text-lg font-bold">{heading}</div>
       {section.items.map((item, i) => {
         const isAnchored =
           anchor?.kind === 'kb_item' &&
@@ -136,6 +185,8 @@ function SectionCard({ section, sectionIdx, topicIdx, onItemChange, proposal, pe
             key={i}
             item={item}
             onChange={(next) => onItemChange(i, next)}
+            onDelete={() => onItemDelete(i)}
+            deleteDisabled={proposalPending}
             suggestion={
               isAnchored
                 ? {
@@ -183,8 +234,8 @@ export default function KnowledgeBase() {
 
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
-  if (loading) return <div className="text-[13.5px] text-[#5b7b8f]">טוען מאגר ידע...</div>
-  if (error) return <div className="text-[13.5px] text-[#C6431E]">שגיאה בטעינת המאגר: {error}</div>
+  if (loading) return <div className="text-sm text-ink-subtle">טוען מאגר ידע...</div>
+  if (error) return <div className="text-sm text-danger">שגיאה בטעינת המאגר: {error}</div>
   if (!kb) return null
 
   const topic = kb.topics[activeTopic]
@@ -193,6 +244,21 @@ export default function KnowledgeBase() {
     setKb((prev) => {
       const next = structuredClone(prev)
       next.topics[activeTopic].sections[sectionIdx].items[itemIdx] = nextItem
+      return next
+    })
+    setSavedAt(null)
+  }
+
+  // Deletion is disabled (see SectionCard's proposalPending prop) while any
+  // agent proposal is pending — every KB anchor is positional
+  // ({topic_idx, section_idx, item_idx}), so a local splice here would
+  // silently retarget a pending proposal at the wrong row. The apply-side
+  // fingerprint check would catch it, but only after the staff member
+  // clicks approve on what looks like the right item.
+  function deleteItem(sectionIdx, itemIdx) {
+    setKb((prev) => {
+      const next = structuredClone(prev)
+      next.topics[activeTopic].sections[sectionIdx].items.splice(itemIdx, 1)
       return next
     })
     setSavedAt(null)
@@ -216,7 +282,7 @@ export default function KnowledgeBase() {
       <div className="mb-5 flex items-start justify-between">
         <div>
           <h1 className="m-0 mb-1 text-2xl font-extrabold">מאגר ידע</h1>
-          <p className="m-0 text-[13.5px] text-[#3E87B7]">
+          <p className="m-0 text-sm text-ink-muted">
             התוכן שהבוט עונה ממנו לפניות לקוחות. שינוי כאן ועדכון שומר ומעדכן את הבוט מיידית.
           </p>
         </div>
@@ -224,24 +290,24 @@ export default function KnowledgeBase() {
           <button
             onClick={handleSave}
             disabled={saving}
-            className="rounded-lg bg-[#21C2F8] px-5 py-2.5 text-[13.5px] font-bold text-white disabled:opacity-50"
+            className="rounded-lg bg-primary px-5 py-2.5 text-sm font-bold text-white disabled:opacity-50"
           >
             {saving ? 'שומר...' : 'שמור ועדכן'}
           </button>
           {savedAt && (
-            <span className="text-[11.5px] text-[#27AE60]">✓ נשמר ועודכן אצל הבוט</span>
+            <span className="text-2xs text-success">✓ נשמר ועודכן אצל הבוט</span>
           )}
-          {error && <span className="text-[11.5px] text-[#C6431E]">{error}</span>}
+          {error && <span className="text-2xs text-danger">{error}</span>}
         </div>
       </div>
 
-      <div className="mb-5.5 flex w-fit flex-wrap gap-2 rounded-xl bg-[#F5FAFE] p-1.5">
+      <div className="mb-5.5 flex w-fit flex-wrap gap-2 rounded-xl bg-surface p-1.5">
         {kb.topics.map((t, i) => (
           <button
             key={t.file}
             onClick={() => setActiveTopic(i)}
-            className={`rounded-lg px-4.5 py-2 text-[13.5px] font-bold ${
-              i === activeTopic ? 'bg-[#033555] text-white' : 'text-[#3E87B7]'
+            className={`rounded-lg px-4.5 py-2 text-sm font-bold ${
+              i === activeTopic ? 'bg-ink text-white' : 'text-ink-muted'
             }`}
           >
             {t.title}
@@ -257,6 +323,8 @@ export default function KnowledgeBase() {
             sectionIdx={sIdx}
             topicIdx={activeTopic}
             onItemChange={(iIdx, next) => updateItem(sIdx, iIdx, next)}
+            onItemDelete={(iIdx) => deleteItem(sIdx, iIdx)}
+            proposalPending={Boolean(proposal)}
             proposal={proposal}
             pending={pending}
           />

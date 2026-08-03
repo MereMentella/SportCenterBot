@@ -16,6 +16,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 import llm_providers
+import schedule_render
 
 KNOWLEDGE_BASE_FOLDER = "knowledge_base"
 MODEL_NAME = "gemini-2.5-flash-lite"
@@ -96,14 +97,29 @@ def date_context_prefix(user_text, today=None):
 
 
 def load_knowledge_base_folder():
-    """Reads every .txt file in knowledge_base/ and merges them into one string."""
+    """Reads every .txt file in knowledge_base/ and merges them into one string.
+
+    Only the currently-published לוח_זמנים_* file (if any) is included — Drive
+    sync can resurrect a stale schedule file it never deletes (see
+    drive_sync.sync_all()), and two schedule files loaded together overflow
+    the model's token budget and break /ask. This is the read-side half of
+    that guard; schedule_render.render_to_kb() is the write-side half.
+    """
+    current_schedule_filename = None
+    schedule = schedule_render.load_schedule()
+    if schedule:
+        current_schedule_filename = schedule_render.filename_for(schedule)
+
     sections = []
     if os.path.isdir(KNOWLEDGE_BASE_FOLDER):
         for filename in sorted(os.listdir(KNOWLEDGE_BASE_FOLDER)):
-            if filename.endswith(".txt"):
-                content = load_file(os.path.join(KNOWLEDGE_BASE_FOLDER, filename))
-                if content:
-                    sections.append(f"## {filename}\n{content}")
+            if not filename.endswith(".txt"):
+                continue
+            if filename.startswith("לוח_זמנים") and filename != current_schedule_filename:
+                continue
+            content = load_file(os.path.join(KNOWLEDGE_BASE_FOLDER, filename))
+            if content:
+                sections.append(f"## {filename}\n{content}")
     return "\n\n".join(sections)
 
 

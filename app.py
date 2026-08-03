@@ -242,7 +242,7 @@ async def get_schedule():
 
 @app.put("/api/schedule")
 async def put_schedule(schedule: dict):
-    schedule_render.save_schedule(schedule)
+    schedule_render.save_schedule(schedule_render.normalize_schedule(schedule))
     # Deliberately NOT written into knowledge_base/ automatically — publishing a
     # schedule the bot relies on is a distinct, deliberate action (see /publish),
     # not something that should happen on every keystroke-driven save.
