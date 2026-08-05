@@ -3,9 +3,12 @@ llm_providers.py
 
 Multi-provider LLM fallback for the main chat bot, same pattern as triggAIr's
 FallbackLlmClient: try providers in order, any failure (quota, network,
-malformed reply) hands off to the next one silently. Groq is free-tier and
-OpenAI-API-compatible; Gemini stays last since its free quota (20 req/day)
-is precious.
+malformed reply) hands off to the next one silently.
+
+Gemini is primary (2026-08-04): stronger instruction-following than Groq's
+llama-3.3-70b in real testing (it was over-including unrequested pricing
+info and repeating already-stated details across turns) — Itay's call,
+quota is no longer the deciding factor. Groq is the fallback.
 
 This is only used for the chat-reply path (bot_core.BotModel.start_chat()).
 run_tests.py's QA judge calls Gemini directly and is untouched.
@@ -20,19 +23,56 @@ from google import genai
 from google.genai import types as genai_types
 from openai import OpenAI
 
-DEFAULT_ORDER = ["groq", "gemini"]
+# deepseek intentionally excluded from the default order: the key
+# authenticates but the account has no funded balance (402 Insufficient
+# Balance as of 2026-08-04), and Itay isn't funding it — not "free tier"
+# like the other two, it's metered and needs a card. Spec kept below so
+# flipping it back on later is a one-line change to DEFAULT_ORDER, not a
+# rewrite. Never add "deepseek" back to DEFAULT_ORDER without confirming
+# the account is funded.
+# 2026-08-05: groq's free tier can no longer serve this bot at all. One
+# request = system prompt + KB ~= 8365 tokens against a hard 8000 TPM
+# org-wide cap (verified from the full untruncated 413, not a grep). That's
+# a *single* message over the per-MINUTE budget, so even one turn fails and
+# two turns in a minute is hopeless. Not a prompt-size problem to trim
+# around — the KB alone will only grow. Gemini-only until that changes.
+DEFAULT_ORDER = ["gemini"]
 
 PROVIDER_SPECS = {
+    "deepseek": {
+        "env_key": "DEEPSEEK_API_KEY",
+        "kind": "openai",
+        "base_url": "https://api.deepseek.com",
+        # deepseek-chat = V3, the fast general model. deepseek-reasoner (R1)
+        # is the "pro"/thinking model — not needed for KB Q&A + structured JSON.
+        "model": "deepseek-chat",
+    },
     "groq": {
         "env_key": "GROQ_API_KEY",
         "kind": "openai",
         "base_url": "https://api.groq.com/openai/v1",
-        "model": "llama-3.3-70b-versatile",
+        # openai/gpt-oss-120b (2026-08-04) — Itay's real-conversation testing
+        # found it noticeably better at instruction-following than
+        # llama-3.3-70b (less over-inclusion, less repeating already-stated
+        # info). Free-tier TPM cap on this Groq org is 8000 (an earlier
+        # comment here said "8" — that was a misread of a truncated log
+        # line, corrected after re-checking the raw error text). Baseline
+        # payload (system prompt + KB) is ~6.7K tokens, so long conversations
+        # can still 413 once history pushes a request over 8000 — accepted
+        # tradeoff, falls through to gemini/llama on that turn rather than
+        # failing the whole request.
+        "model": "openai/gpt-oss-120b",
     },
     "gemini": {
         "env_key": "GEMINI_API_KEY",
         "kind": "gemini",
-        "model": "gemini-2.5-flash-lite",
+        # 2026-08-05: gemini-2.5-flash returns 404 "no longer available to
+        # new users" on freshly created projects, and the original key's
+        # free-tier quota for it was capped at 20 req/day/project (not the
+        # ~1500/day figure that applies to current-gen models). Switched to
+        # gemini-3.5-flash, current-gen, confirmed working on both the
+        # original key and a brand-new-project key.
+        "model": "gemini-3.5-flash",
     },
 }
 

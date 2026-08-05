@@ -29,6 +29,9 @@ import bot_core
 import drive_sync
 import kb_render
 import notices_render
+import roster_parse
+import roster_render
+import roster_solver
 import schedule_render
 import sheets_write
 
@@ -298,6 +301,103 @@ async def agent_apply(req: AgentApplyRequest):
             raise HTTPException(status_code=502, detail="נשמר, אך הבוט נכשל בטעינה מחדש. בדוק את הלוג.")
 
     return {"status": "ok", "result": result}
+
+
+@app.get("/api/roster")
+async def get_roster():
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise HTTPException(status_code=404, detail="No roster created yet")
+    return roster
+
+
+@app.put("/api/roster")
+async def put_roster(roster: dict):
+    # Roster edits (workers, slots, coverage) never touch the bot's knowledge
+    # base — staff shifts are internal, needs_rebuild is never true here.
+    roster_render.save_roster(roster_render.normalize_roster(roster))
+    return {"status": "ok"}
+
+
+@app.get("/api/roster/week/{sunday}")
+async def get_roster_week(sunday: str):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise HTTPException(status_code=404, detail="No roster created yet")
+    return roster_render.get_week(roster, sunday)
+
+
+@app.put("/api/roster/week/{sunday}")
+async def put_roster_week(sunday: str, week: dict):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise HTTPException(status_code=404, detail="No roster created yet")
+    roster = roster_render.set_week(roster, sunday, week)
+    roster_render.save_roster(roster)
+    return {"status": "ok"}
+
+
+class RosterGenerateAnswer(BaseModel):
+    question: str
+    answer: str
+
+
+class RosterGenerateRequest(BaseModel):
+    answers: list[RosterGenerateAnswer] | None = None
+
+
+@app.post("/api/roster/week/{sunday}/generate")
+async def generate_roster_week(sunday: str, req: RosterGenerateRequest):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise HTTPException(status_code=404, detail="No roster created yet")
+    week = roster_render.get_week(roster, sunday)
+
+    try:
+        answers = [a.model_dump() for a in req.answers] if req.answers else None
+        parsed = roster_parse.parse_week(roster, sunday, week, answers=answers)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        logger.error(f"Roster parse failed: {e}")
+        raise HTTPException(status_code=502, detail="הסוכן לא הצליח לנתח את ההערות. נסה שוב.")
+
+    if parsed["status"] == "questions":
+        return {
+            "status": "questions",
+            "questions": parsed["questions"],
+            "constraints": parsed["constraints_display"],
+        }
+
+    result = roster_solver.solve_week(
+        roster, sunday, constraints=parsed["constraints_solver"], locked=week["assignments"]
+    )
+    next_week = dict(week)
+    next_week["assignments"] = result["assignments"]
+    next_week["solver_notes"] = result["solver_notes"]
+    roster = roster_render.set_week(roster, sunday, next_week)
+    roster_render.save_roster(roster)
+
+    return {
+        "status": "draft",
+        "assignments": result["assignments"],
+        "unfilled": result["unfilled"],
+        "conflicts": result["conflicts"],
+        "solver_notes": result["solver_notes"],
+        "constraints": parsed["constraints_display"],
+    }
+
+
+@app.get("/api/roster/week/{sunday}/export")
+async def export_roster_week(sunday: str):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise HTTPException(status_code=404, detail="No roster created yet")
+    text = roster_render.render_week_text(roster, sunday)
+    filename = roster_render.filename_for(sunday)
+    from urllib.parse import quote
+    disposition = f"attachment; filename=roster.txt; filename*=UTF-8''{quote(filename)}"
+    return PlainTextResponse(text, headers={"Content-Disposition": disposition})
 
 
 @app.get("/api/kb")

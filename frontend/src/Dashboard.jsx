@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { RoleProvider } from './RoleContext'
 import { PendingProposalProvider, prefersReducedMotion } from './PendingProposalContext'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
@@ -9,6 +8,7 @@ import Complaints from './components/sections/Complaints'
 import Referrals from './components/sections/Referrals'
 import MonthlyHours from './components/sections/MonthlyHours'
 import SpecialInstructions from './components/sections/SpecialInstructions'
+import Shifts from './components/sections/Shifts'
 import { navItems } from './data/dashboardData'
 
 const sections = {
@@ -17,6 +17,7 @@ const sections = {
   referrals: Referrals,
   hours: MonthlyHours,
   special: SpecialInstructions,
+  shifts: Shifts,
 }
 
 export default function Dashboard() {
@@ -32,31 +33,29 @@ export default function Dashboard() {
   }
 
   return (
-    <RoleProvider>
-      <PendingProposalProvider onApplied={handleApplied}>
-        <div
-          dir="rtl"
-          className="flex h-svh flex-col overflow-hidden bg-white text-ink"
-        >
-          <Header />
-          <div className="flex flex-1 flex-row overflow-hidden">
-            <Sidebar activeSection={activeSection} onSelect={setActiveSection} navItems={navItems} />
-            <AgentPanel
-              open={agentOpen}
-              onToggle={() => setAgentOpen((v) => !v)}
-              onJumpToSection={setActiveSection}
-            />
-            <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
-              <div
-                key={`${activeSection}-${dataVersion}`}
-                className={prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'}
-              >
-                <ActiveSection />
-              </div>
+    <PendingProposalProvider onApplied={handleApplied}>
+      <div
+        dir="rtl"
+        className="flex h-svh flex-col overflow-hidden bg-white text-ink"
+      >
+        <Header />
+        <div className="flex flex-1 flex-row overflow-hidden">
+          <Sidebar activeSection={activeSection} onSelect={setActiveSection} navItems={navItems} />
+          <AgentPanel
+            open={agentOpen}
+            onToggle={() => setAgentOpen((v) => !v)}
+            onJumpToSection={setActiveSection}
+          />
+          <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
+            <div
+              key={`${activeSection}-${dataVersion}`}
+              className={prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'}
+            >
+              <ActiveSection />
             </div>
           </div>
         </div>
-      </PendingProposalProvider>
-    </RoleProvider>
+      </div>
+    </PendingProposalProvider>
   )
 }

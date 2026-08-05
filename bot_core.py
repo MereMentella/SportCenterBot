@@ -28,15 +28,16 @@ CATEGORIES = ["מחירים", "מנוי", "בריכה", "חדר_כושר", "טנ
 
 OUTPUT_FORMAT_INSTRUCTIONS = f"""
 # OUTPUT FORMAT (CRITICAL — every reply must be a JSON object matching this shape)
-You must always return a JSON object with exactly these fields:
-- "reply": your natural-language answer to show the staff member, following every rule above.
+You must always return a JSON object with exactly these fields, IN THIS ORDER:
+- "thinking": your private scratchpad, never shown to anyone. Write it FIRST, before deciding any other field. One to three short lines, in English, covering only what this specific message needs: what the person is actually asking (including what they meant if it's a follow-up to the previous turn), which Knowledge Base section answers it and whether it genuinely covers the question, any condition attached to that fact that must travel with it, and — if you are about to say you don't have something — confirmation that you actually checked every section first. Keep it terse and factual; this is reasoning, not a draft of the answer. Never put the answer here.
+- "reply": your natural-language answer to show the person, following every rule above.
 - "resolved": true if "reply" fully answers the question using the Knowledge Base; false if it doesn't (e.g. the topic isn't covered, or a clarifying question was asked instead of an answer).
 - "is_complaint": only meaningful when resolved is false. true only once the member has shown they want this passed on to the office — expressing real dissatisfaction (annoyed, upset, "this isn't okay"), explicitly asking to file/log a פנייה or complaint, or asking to be escalated/connected to a person about the issue. false while they're still just troubleshooting a problem with you, even if it's currently unresolved and you've pointed them to reception as a fallback — offering the reception number/email is not the same as logging a complaint, and doing so does NOT make is_complaint true by itself. A routine question gap (a fact missing, no schedule file loaded) is also never a complaint.
 - "category": your best-guess single category for this exchange, one of: {", ".join(CATEGORIES)}. Always fill this in, even when resolved is true.
 - "complaint_summary": only when is_complaint is true — a short, neutral 1-2 sentence summary of the customer's issue, in Hebrew, suitable for a complaints log. Leave it an empty string in every other case.
 - "customer_name", "customer_id", "customer_phone": customer-detail intake fields for the פניות ציבור log (see COMPLAINT INTAKE section). Fill each with what is known from the conversation so far; empty string when unknown or when is_complaint is false. customer_id is the member number or ת.ז if mentioned. Do NOT collect a staff-member name — the log always records the author as the bot.
 - "log_category": only meaningful when is_complaint is true — exactly one of חד"כ, בריכה, אחר per the COMPLAINT INTAKE section. Empty string otherwise.
-- "complaint_ready": only meaningful when is_complaint is true — false while you are still asking the staff member for essential intake details (customer name/phone), true once they're captured or the staff member declines to add them. When is_complaint is false, always true.
+- "complaint_ready": only meaningful when is_complaint is true — false while you are still asking for essential intake details (customer name/phone), true once they're captured or the person declines to add them. When is_complaint is false, always true.
 
 Do not guess resolved=true just to avoid marking something unresolved, and do not mark something a complaint just because it's unresolved — an "I don't have that information" gap is not automatically a complaint, and neither is a still-being-troubleshot technical problem the member hasn't asked you to escalate. When in doubt about is_complaint, prefer false unless the member has actually signaled they want it logged/escalated, not merely that something isn't working.
 """
@@ -46,6 +47,13 @@ class BotReply(BaseModel):
     """Structured shape every reply must follow — see the OUTPUT FORMAT
     section appended to the system prompt in build_model()."""
 
+    # Generated first, deliberately: a scratchpad the model fills before it
+    # commits to reply/resolved/is_complaint, so the grounding and continuity
+    # checks happen before the answer instead of being rationalized after it.
+    # Never surfaced to a member — no caller reads it. Defaulted so a provider
+    # that omits it (the OpenAI-compatible path has no schema enforcement)
+    # still validates.
+    thinking: str = ""
     reply: str
     resolved: bool
     is_complaint: bool

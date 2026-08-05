@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { getComplaints, updateComplaint, editComplaintDetails } from '../../api'
-import { useRole } from '../../RoleContext'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG } from '../SuggestionControls'
 
@@ -138,7 +137,6 @@ function TriageActions({ complaint, onAction }) {
 }
 
 export default function Complaints() {
-  const { role } = useRole()
   const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const [complaints, setComplaints] = useState(null)
   const [error, setError] = useState(null)
@@ -179,7 +177,6 @@ export default function Complaints() {
       </div>
       <p className="m-0 mb-5 text-sm text-ink-muted">
         פניות שנרשמו על ידי הבוט מפניות חברים, ישירות מגיליון פניות ציבור החי.
-        {role !== 'manager' && ' טיפול בפניות פתוחות מוגבל לתפקיד מנהל.'}
       </p>
 
       {error && <div className="mb-3 text-sm text-danger">{error}</div>}
@@ -235,16 +232,14 @@ export default function Complaints() {
                 <div>
                   {c.resolution ? (
                     <span className="text-xs text-ink-subtle">{c.resolution}</span>
-                  ) : role === 'manager' ? (
-                    <TriageActions complaint={c} onAction={handleAction} />
                   ) : (
-                    <span className="text-xs text-ink-subtle">ממתין לטיפול מנהל</span>
+                    <TriageActions complaint={c} onAction={handleAction} />
                   )}
                 </div>
                 {isExpanded && (
                   <ComplaintDetailsPanel
                     complaint={c}
-                    isManager={role === 'manager'}
+                    isManager
                     onClose={() => setExpandedRow(null)}
                     onSaved={() => {
                       refresh()

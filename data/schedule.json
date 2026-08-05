@@ -71,7 +71,9 @@
           "label": "נשים 13:00-15:00, גברים",
           "time": "13:00-15:00"
         }
-      ]
+      ],
+      "announcements": null,
+      "events": null
     }
   },
   "version": 2

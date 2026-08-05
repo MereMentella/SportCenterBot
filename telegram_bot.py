@@ -1,3 +1,4 @@
+import asyncio
 import os
 import sys
 import logging
@@ -75,6 +76,19 @@ async def reset(update: Update, context: ContextTypes.DEFAULT_TYPE):
     logger.info(f"Session reset for chat_id {chat_id}")
 
 
+async def _keep_typing(context, chat_id):
+    """Telegram's 'typing…' indicator auto-expires after ~5s, but a real
+    reply (LLM call + provider fallbacks) can take much longer — resend it
+    every 4s until cancelled, so the indicator stays up for the whole wait
+    instead of vanishing mid-response and reading as if something broke."""
+    try:
+        while True:
+            await context.bot.send_chat_action(chat_id=chat_id, action="typing")
+            await asyncio.sleep(4)
+    except asyncio.CancelledError:
+        pass
+
+
 async def _process_turn(chat_id, message_id, user_text, message, context):
     """Sends user_text through the chat session and replies. Records this
     message's pre-turn index so a later edit can rewind here. Shared by
@@ -87,11 +101,14 @@ async def _process_turn(chat_id, message_id, user_text, message, context):
     chat = sessions[chat_id]
     turn_index.setdefault(chat_id, {})[message_id] = chat.turn_count()
 
+    typing_task = asyncio.create_task(_keep_typing(context, chat_id))
     try:
-        await context.bot.send_chat_action(chat_id=chat_id, action="typing")
-        response = chat.send_message(bot_core.date_context_prefix(user_text))
+        # chat.send_message is a blocking network call (sync httpx/genai
+        # clients under the hood) — run it off the event loop so the typing
+        # refresh loop above actually gets to execute concurrently instead
+        # of being blocked by it.
+        response = await asyncio.to_thread(chat.send_message, bot_core.date_context_prefix(user_text))
         parsed = bot_core.parse_reply(response.text)
-        await message.reply_text(parsed.reply)
     except ValueError as e:
         logger.error(f"Malformed structured reply for chat_id {chat_id}: {e}")
         await message.reply_text("מצטער, אירעה שגיאה בעיבוד התשובה. אנא נסה שוב.")
@@ -100,6 +117,10 @@ async def _process_turn(chat_id, message_id, user_text, message, context):
         logger.error(f"Error calling Gemini API for chat_id {chat_id}: {e}")
         await message.reply_text("מצטער, אירעה שגיאה בחיבור לשרת. אנא נסה שוב בעוד מספר רגעים.")
         return
+    finally:
+        typing_task.cancel()
+
+    await message.reply_text(parsed.reply)
 
     if not parsed.resolved and parsed.is_complaint and parsed.complaint_ready:
         ok, detail = sheets_write.log_complaint(

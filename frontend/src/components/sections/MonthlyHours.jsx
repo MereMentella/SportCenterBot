@@ -203,12 +203,6 @@ export default function MonthlyHours() {
           >
             הדפסה / PDF
           </button>
-          <a
-            href="/api/schedule/export"
-            className="rounded-lg border border-border bg-white px-3.5 py-2 text-sm font-bold text-ink-muted hover:bg-surface"
-          >
-            ייצוא טקסט (לבוט)
-          </a>
           <button
             onClick={handlePublish}
             className="rounded-lg bg-primary px-3.5 py-2 text-sm font-bold text-ink hover:bg-primary-hover"

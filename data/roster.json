@@ -1,0 +1,302 @@
+{
+  "version": 1,
+  "workers": [
+    {
+      "id": "w_natan",
+      "name": "נתן",
+      "active": true,
+      "general_notes": "עובד רק ראשון עד חמישי, בלי סופשים. כל יום ראשון עד חמישי מ5:45 עד 10:00"
+    },
+    {
+      "id": "w_vadim",
+      "name": "ודים",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_menashe",
+      "name": "מנשה",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_ariel",
+      "name": "אריאל",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_andrea",
+      "name": "אנדרה",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_dvir",
+      "name": "דביר",
+      "active": true,
+      "general_notes": "לא עובד כרגע בכלל"
+    },
+    {
+      "id": "w_noya",
+      "name": "נויה",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_yuval",
+      "name": "יובל",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_noam",
+      "name": "נועם",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_alon",
+      "name": "אלון",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_maya",
+      "name": "מאיה",
+      "active": true,
+      "general_notes": ""
+    },
+    {
+      "id": "w_itay",
+      "name": "איתי",
+      "active": true,
+      "general_notes": "לא יכול לפני 16:00 ראשון לחמישי, בסופש מעדיף שבת ערב. לא יותר משתי משמרות בשבוע, או שתיים בסופש או אחת בסופש ואחת בין ראשון לחמישי."
+    }
+  ],
+  "shift_slots": [
+    {
+      "id": "morning",
+      "label": "בוקר",
+      "time": "05:45-10:00"
+    },
+    {
+      "id": "mid",
+      "label": "אמצע",
+      "time": "10:00-16:00"
+    },
+    {
+      "id": "evening",
+      "label": "ערב",
+      "time": "16:00-22:00"
+    }
+  ],
+  "coverage": {
+    "0": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      },
+      {
+        "slot": "evening",
+        "count": 1
+      }
+    ],
+    "1": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      },
+      {
+        "slot": "evening",
+        "count": 1
+      }
+    ],
+    "2": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      },
+      {
+        "slot": "evening",
+        "count": 1
+      }
+    ],
+    "3": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      },
+      {
+        "slot": "evening",
+        "count": 1
+      }
+    ],
+    "4": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      }
+    ],
+    "5": [
+      {
+        "slot": "mid",
+        "count": 1
+      }
+    ],
+    "6": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
+      {
+        "slot": "mid",
+        "count": 1
+      },
+      {
+        "slot": "evening",
+        "count": 1
+      }
+    ]
+  },
+  "weeks": {
+    "2026-08-02": {
+      "status": "draft",
+      "weekly_notes": {
+        "w_natan": ""
+      },
+      "assignments": {
+        "w_natan": {
+          "2026-08-02": {
+            "slot": "morning"
+          },
+          "2026-08-03": {
+            "slot": "morning"
+          },
+          "2026-08-04": {
+            "slot": "morning"
+          },
+          "2026-08-05": {
+            "slot": "morning"
+          },
+          "2026-08-06": {
+            "slot": "morning"
+          }
+        },
+        "w_vadim": {
+          "2026-08-06": {
+            "slot": "mid"
+          }
+        },
+        "w_menashe": {
+          "2026-08-04": {
+            "slot": "evening"
+          }
+        },
+        "w_ariel": {
+          "2026-08-03": {
+            "slot": "mid"
+          },
+          "2026-08-08": {
+            "slot": "mid"
+          }
+        },
+        "w_andrea": {
+          "2026-08-02": {
+            "slot": "evening"
+          },
+          "2026-08-07": {
+            "slot": "mid"
+          }
+        },
+        "w_dvir": {},
+        "w_noya": {
+          "2026-08-05": {
+            "slot": "evening"
+          }
+        },
+        "w_yuval": {
+          "2026-08-06": {
+            "slot": "evening"
+          }
+        },
+        "w_noam": {
+          "2026-08-05": {
+            "slot": "mid"
+          }
+        },
+        "w_alon": {
+          "2026-08-02": {
+            "slot": "mid"
+          },
+          "2026-08-07": {
+            "slot": "morning"
+          }
+        },
+        "w_maya": {
+          "2026-08-04": {
+            "slot": "mid"
+          }
+        },
+        "w_itay": {
+          "2026-08-03": {
+            "slot": "evening"
+          }
+        }
+      },
+      "solver_notes": [],
+      "unfilled": [],
+      "conflicts": []
+    },
+    "2026-08-09": {
+      "status": "draft",
+      "weekly_notes": {
+        "w_natan": ""
+      },
+      "assignments": {},
+      "solver_notes": [],
+      "unfilled": [],
+      "conflicts": []
+    },
+    "2026-08-16": {
+      "status": "draft",
+      "weekly_notes": {
+        "w_natan": "לא יכול לעבוד ברביעי"
+      },
+      "assignments": {},
+      "solver_notes": [],
+      "unfilled": [],
+      "conflicts": []
+    },
+    "2026-08-23": {
+      "status": "draft",
+      "weekly_notes": {
+        "w_vadim": ""
+      },
+      "assignments": {},
+      "solver_notes": [],
+      "unfilled": [],
+      "conflicts": []
+    }
+  }
+}

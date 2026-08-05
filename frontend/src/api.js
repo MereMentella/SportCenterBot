@@ -28,6 +28,13 @@ export const getSchedule = () => request('/schedule')
 export const saveSchedule = (schedule) => request('/schedule', { method: 'PUT', body: JSON.stringify(schedule) })
 export const publishSchedule = () => request('/schedule/publish', { method: 'POST' })
 
+export const getRoster = () => request('/roster')
+export const saveRoster = (roster) => request('/roster', { method: 'PUT', body: JSON.stringify(roster) })
+export const getRosterWeek = (sunday) => request(`/roster/week/${sunday}`)
+export const saveRosterWeek = (sunday, week) => request(`/roster/week/${sunday}`, { method: 'PUT', body: JSON.stringify(week) })
+export const generateRosterWeek = (sunday, answers) =>
+  request(`/roster/week/${sunday}/generate`, { method: 'POST', body: JSON.stringify({ answers: answers || null }) })
+
 export const getAgentActions = () => request('/agent/actions')
 export const proposeAgentChange = (staffMessage) =>
   request('/agent', { method: 'POST', body: JSON.stringify({ staff_message: staffMessage }) })

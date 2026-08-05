@@ -63,10 +63,17 @@ def _resolve_tab(service):
     """Picks the tab to append to, mirroring the real פניות ציבור file's
     tab-per-month convention. Priority: explicit COMPLAINTS_SHEET_TAB if it
     exists on the spreadsheet → the current Hebrew month's tab (tolerating the
-    file's naming drift, e.g. 'יולי 26' vs 'יולי 2026') → the last tab.
+    file's naming drift, e.g. 'יולי 26' vs 'יולי 2026') → create a new tab for
+    the current month, with the header row, if neither exists.
     Cached per process for _TAB_CACHE_TTL_SECONDS (a month rollover shouldn't
     need a process restart to pick up the new month's tab); raises on API
-    failure so log_complaint() falls back to the local JSONL."""
+    failure so log_complaint() falls back to the local JSONL.
+
+    Deliberately does NOT fall back to "the last tab" anymore — that silently
+    dumped complaints into whatever sheet happened to be last (which is how
+    a stray dev tab absorbed real complaint data during testing). A missing
+    month tab now gets created on demand instead of complaints landing
+    somewhere unexpected."""
     global _resolved_tab, _resolved_tab_at
     if _resolved_tab and _resolved_tab_at and (time.time() - _resolved_tab_at) < _TAB_CACHE_TTL_SECONDS:
         return _resolved_tab
@@ -89,9 +96,28 @@ def _resolve_tab(service):
             _resolved_tab_at = time.time()
             return _resolved_tab
 
-    _resolved_tab = titles[-1]
+    new_title = f"{month} {now.year % 100}"
+    _create_month_tab(service, new_title)
+    _resolved_tab = new_title
     _resolved_tab_at = time.time()
     return _resolved_tab
+
+
+def _create_month_tab(service, title):
+    """Creates a new tab for a month that doesn't exist yet, with the real
+    פניות ציבור header row already in place, so the first complaint appended
+    to it lands in row 2 like every other month — never mistaken for the
+    header itself."""
+    service.spreadsheets().batchUpdate(
+        spreadsheetId=COMPLAINTS_SHEET_ID,
+        body={"requests": [{"addSheet": {"properties": {"title": title}}}]},
+    ).execute()
+    service.spreadsheets().values().update(
+        spreadsheetId=COMPLAINTS_SHEET_ID,
+        range=f"'{title}'!A1:K1",
+        valueInputOption="USER_ENTERED",
+        body={"values": [HEADER_ROW]},
+    ).execute()
 
 
 def _get_service():

@@ -19,6 +19,7 @@ import pytest
 import agent_actions
 import kb_render
 import notices_render
+import roster_render
 import schedule_render
 
 
@@ -54,11 +55,13 @@ def sandbox(monkeypatch):
     kb_path = os.path.join(tmp, "kb.json")
     notices_path = os.path.join(tmp, "notices.json")
     schedule_path = os.path.join(tmp, "schedule.json")
+    roster_path = os.path.join(tmp, "roster.json")
 
     real_data_dir = os.path.join(os.path.dirname(__file__), "data")
     shutil.copy(os.path.join(real_data_dir, "kb.json"), kb_path)
     shutil.copy(os.path.join(real_data_dir, "notices.json"), notices_path)
     shutil.copy(os.path.join(real_data_dir, "schedule.json"), schedule_path)
+    shutil.copy(os.path.join(real_data_dir, "roster.json"), roster_path)
 
     monkeypatch.setattr(kb_render, "load_kb", lambda path=kb_path: _load_json(path))
     monkeypatch.setattr(kb_render, "save_kb", lambda kb, path=kb_path: _save_json(kb, path))
@@ -70,6 +73,9 @@ def sandbox(monkeypatch):
 
     monkeypatch.setattr(schedule_render, "load_schedule", lambda path=schedule_path: _load_json(path))
     monkeypatch.setattr(schedule_render, "save_schedule", lambda schedule, path=schedule_path: _save_json(schedule, path))
+
+    monkeypatch.setattr(roster_render, "load_roster", lambda path=roster_path: roster_render.normalize_roster(_load_json(path)))
+    monkeypatch.setattr(roster_render, "save_roster", lambda roster, path=roster_path: _save_json(roster, path))
 
     yield tmp
     shutil.rmtree(tmp, ignore_errors=True)
@@ -113,7 +119,7 @@ def test_sandbox_does_not_touch_real_data_files(sandbox):
 # ---------- Registry shape ----------
 
 def test_registry_sections_valid():
-    allowed = {"kb", "complaints", "referrals", "hours", "special"}
+    allowed = {"kb", "complaints", "referrals", "hours", "special", "shifts"}
     for a in agent_actions.ACTIONS.values():
         assert a.section in allowed, f"{a.id} has invalid section {a.section!r}"
 
@@ -555,6 +561,140 @@ def test_complaint_create_apply_rejects_duplicate(monkeypatch):
     ])
     with pytest.raises(ValueError):
         a.apply(resolved)
+
+
+# ---------- roster_cell_set / roster_cell_clear / roster_swap / roster_worker_note_set ----------
+
+def test_roster_cell_set_resolves_slot_and_applies(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": "evening"}, ctx)
+    assert resolved["cell"] == {"slot": "evening"}
+    preview = a.preview(resolved, ctx)
+    assert "evening" not in preview["after"]  # rendered as the resolved time, not the raw slot id
+    assert "16:00-22:00" in preview["after"]
+    assert a.needs_rebuild is False
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    week = roster_render.get_week(updated, "2026-08-02")
+    assert week["assignments"]["w_natan"]["2026-08-08"] == {"slot": "evening"}
+
+
+def test_roster_cell_set_free_text_becomes_custom(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "מאיה", "date": "2026-08-08", "value": "מזנון"}, ctx)
+    assert resolved["cell"] == {"custom": "מזנון"}
+
+
+def test_roster_cell_set_rejects_unknown_worker(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"worker_name": "לא קיים", "date": "2026-08-08", "value": "morning"}, ctx)
+
+
+def test_roster_cell_set_rejects_bad_date(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"worker_name": "נתן", "date": "not-a-date", "value": "morning"}, ctx)
+
+
+def test_roster_cell_set_rejects_empty_value(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": ""}, ctx)
+
+
+def test_roster_cell_set_anchor_shape(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": "evening"}, ctx)
+    preview = a.preview(resolved, ctx)
+    assert preview["anchor"] == {"kind": "roster_cell", "worker_id": "w_natan", "date": "2026-08-08"}
+
+
+def test_roster_cell_clear_removes_existing_assignment(sandbox):
+    a = action("roster_cell_clear")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-02"}, ctx)
+    preview = a.preview(resolved, ctx)
+    assert "05:45-10:00" in preview["before"]
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    week = roster_render.get_week(updated, "2026-08-02")
+    assert "2026-08-02" not in week["assignments"]["w_natan"]
+
+
+def test_roster_cell_clear_on_empty_cell_is_idempotent(sandbox):
+    a = action("roster_cell_clear")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "אריאל", "date": "2026-08-02"}, ctx)
+    preview = a.preview(resolved, ctx)
+    assert preview["before"].endswith("—")
+    a.apply(resolved)  # should not raise even though there was nothing to remove
+
+
+def test_roster_swap_exchanges_both_cells(sandbox):
+    a = action("roster_swap")
+    ctx = roster_render.load_roster()
+    # w_menashe has mid on 2026-08-02, w_andrea has evening on the same date.
+    resolved = a.validate({"worker_a_name": "מנשה", "worker_b_name": "אנדרה", "date": "2026-08-02"}, ctx)
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    week = roster_render.get_week(updated, "2026-08-02")
+    assert week["assignments"]["w_menashe"]["2026-08-02"] == {"slot": "evening"}
+    assert week["assignments"]["w_andrea"]["2026-08-02"] == {"slot": "mid"}
+
+
+def test_roster_swap_with_one_empty_side_clears_the_other(sandbox):
+    a = action("roster_swap")
+    ctx = roster_render.load_roster()
+    # w_ariel has no assignment anywhere; w_natan has morning on 2026-08-02.
+    resolved = a.validate({"worker_a_name": "נתן", "worker_b_name": "אריאל", "date": "2026-08-02"}, ctx)
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    week = roster_render.get_week(updated, "2026-08-02")
+    assert "2026-08-02" not in week["assignments"]["w_natan"]
+    assert week["assignments"]["w_ariel"]["2026-08-02"] == {"slot": "morning"}
+
+
+def test_roster_swap_rejects_same_worker_twice(sandbox):
+    a = action("roster_swap")
+    ctx = roster_render.load_roster()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"worker_a_name": "נתן", "worker_b_name": "נתן", "date": "2026-08-02"}, ctx)
+
+
+def test_roster_worker_note_set_replaces_general_notes(sandbox):
+    a = action("roster_worker_note_set")
+    ctx = roster_render.load_roster()
+    resolved = a.validate({"worker_name": "דביר", "notes": "מעדיף משמרות בוקר בלבד"}, ctx)
+    preview = a.preview(resolved, ctx)
+    assert preview["before"].endswith("—")  # דביר has no general_notes in the seed data
+    assert "מעדיף משמרות בוקר בלבד" in preview["after"]
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    dvir = next(w for w in updated["workers"] if w["id"] == "w_dvir")
+    assert dvir["general_notes"] == "מעדיף משמרות בוקר בלבד"
+
+
+def test_roster_worker_note_set_does_not_touch_other_workers(sandbox):
+    a = action("roster_worker_note_set")
+    ctx = roster_render.load_roster()
+    itay_before = next(w for w in ctx["workers"] if w["id"] == "w_itay")["general_notes"]
+    resolved = a.validate({"worker_name": "דביר", "notes": "עדכון"}, ctx)
+    a.apply(resolved)
+    updated = roster_render.load_roster()
+    itay_after = next(w for w in updated["workers"] if w["id"] == "w_itay")["general_notes"]
+    assert itay_after == itay_before
+
+
+def test_roster_actions_never_need_rebuild(sandbox):
+    for action_id in ("roster_cell_set", "roster_cell_clear", "roster_swap", "roster_worker_note_set"):
+        assert agent_actions.ACTIONS[action_id].needs_rebuild is False
 
 
 if __name__ == "__main__":

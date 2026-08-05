@@ -53,6 +53,7 @@ import agent_context
 import bot_core
 import kb_render
 import notices_render
+import roster_render
 import schedule_render
 import sheets_write
 
@@ -1056,6 +1057,238 @@ def _complaint_create_apply(resolved):
 
 
 # ============================================================
+# roster_* — the shift roster (משמרות קבלה), a management tool with no
+# member-facing surface: needs_rebuild is always False here, these never
+# touch the bot's knowledge base. Same "model never authors, code
+# computes" split as everything else in this file — the model only ever
+# supplies a worker name / date / cell value, the actual write is a plain
+# dict assignment agent_actions performs itself.
+# ============================================================
+
+def _resolve_worker(roster, worker_name):
+    matches = [w for w in roster["workers"] if _names_match(worker_name, w["name"])]
+    if len(matches) != 1:
+        raise AgentValidationError(f'לא ניתן לזהות בוודאות עובד/ת בשם "{worker_name}" — נסח/י עם השם המדויק.')
+    return matches[0]
+
+
+def _parse_roster_date(date_str):
+    try:
+        return datetime.date.fromisoformat(str(date_str))
+    except (TypeError, ValueError):
+        raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-08-05).")
+
+
+def _cell_from_value(roster, value):
+    value = (value or "").strip()
+    if not value:
+        raise AgentValidationError("יש לציין משמרת (מזהה) או שעה/תיאור חופשי.")
+    slot_ids = {s["id"] for s in roster["shift_slots"]}
+    return {"slot": value} if value in slot_ids else {"custom": value}
+
+
+def _cell_text(cell, roster):
+    return roster_render.resolve_cell_text(cell, roster_render.slots_by_id(roster)) or "—"
+
+
+# ---- roster_cell_set ----
+
+def _roster_cell_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
+    date = _parse_roster_date(params.get("date"))
+    cell = _cell_from_value(roster, params.get("value"))
+    return {"worker_id": worker["id"], "worker_name": worker["name"], "date": date.isoformat(), "cell": cell}
+
+
+def _roster_cell_set_preview(resolved, ctx):
+    roster = ctx
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    before_cell = week["assignments"].get(resolved["worker_id"], {}).get(resolved["date"])
+    label = f'{resolved["worker_name"]} — {resolved["date"]}'
+    return {
+        "before": f'{label}: {_cell_text(before_cell, roster)}',
+        "after": f'{label}: {_cell_text(resolved["cell"], roster)}',
+        "warnings": [],
+        "anchor": {"kind": "roster_cell", "worker_id": resolved["worker_id"], "date": resolved["date"]},
+    }
+
+
+def _roster_cell_set_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    days = dict(week["assignments"].get(resolved["worker_id"], {}))
+    days[resolved["date"]] = resolved["cell"]
+    week = dict(week)
+    week["assignments"] = {**week["assignments"], resolved["worker_id"]: days}
+    roster = roster_render.set_week(roster, sunday, week)
+    roster_render.save_roster(roster)
+    return {"worker_id": resolved["worker_id"], "date": resolved["date"], "cell": resolved["cell"]}
+
+
+# ---- roster_cell_clear ----
+
+def _roster_cell_clear_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
+    date = _parse_roster_date(params.get("date"))
+    return {"worker_id": worker["id"], "worker_name": worker["name"], "date": date.isoformat()}
+
+
+def _roster_cell_clear_preview(resolved, ctx):
+    roster = ctx
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    before_cell = week["assignments"].get(resolved["worker_id"], {}).get(resolved["date"])
+    label = f'{resolved["worker_name"]} — {resolved["date"]}'
+    return {
+        "before": f'{label}: {_cell_text(before_cell, roster)}',
+        "after": f'{label}: —',
+        "warnings": [],
+        "anchor": {"kind": "roster_cell", "worker_id": resolved["worker_id"], "date": resolved["date"]},
+    }
+
+
+def _roster_cell_clear_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    days = dict(week["assignments"].get(resolved["worker_id"], {}))
+    days.pop(resolved["date"], None)
+    week = dict(week)
+    week["assignments"] = {**week["assignments"], resolved["worker_id"]: days}
+    roster = roster_render.set_week(roster, sunday, week)
+    roster_render.save_roster(roster)
+    return {"worker_id": resolved["worker_id"], "date": resolved["date"], "cleared": True}
+
+
+# ---- roster_swap ----
+
+def _roster_swap_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    worker_a = _resolve_worker(roster, _require_str(params, "worker_a_name", "יש לציין שם עובד/ת ראשון/ה."))
+    worker_b = _resolve_worker(roster, _require_str(params, "worker_b_name", "יש לציין שם עובד/ת שני/ה."))
+    if worker_a["id"] == worker_b["id"]:
+        raise AgentValidationError("לא ניתן להחליף עובד/ת עם עצמו/ה.")
+    date = _parse_roster_date(params.get("date"))
+    return {
+        "date": date.isoformat(),
+        "worker_a_id": worker_a["id"], "worker_a_name": worker_a["name"],
+        "worker_b_id": worker_b["id"], "worker_b_name": worker_b["name"],
+    }
+
+
+def _roster_swap_preview(resolved, ctx):
+    roster = ctx
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    cell_a = week["assignments"].get(resolved["worker_a_id"], {}).get(resolved["date"])
+    cell_b = week["assignments"].get(resolved["worker_b_id"], {}).get(resolved["date"])
+    before = f'{resolved["date"]} — {resolved["worker_a_name"]}: {_cell_text(cell_a, roster)} · {resolved["worker_b_name"]}: {_cell_text(cell_b, roster)}'
+    after = f'{resolved["date"]} — {resolved["worker_a_name"]}: {_cell_text(cell_b, roster)} · {resolved["worker_b_name"]}: {_cell_text(cell_a, roster)}'
+    return {
+        "before": before,
+        "after": after,
+        "warnings": [],
+        "anchor": {"kind": "roster_cell", "worker_id": resolved["worker_a_id"], "date": resolved["date"]},
+    }
+
+
+def _roster_swap_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(resolved["date"])).isoformat()
+    week = roster_render.get_week(roster, sunday)
+    date = resolved["date"]
+    days_a = dict(week["assignments"].get(resolved["worker_a_id"], {}))
+    days_b = dict(week["assignments"].get(resolved["worker_b_id"], {}))
+    cell_a, cell_b = days_a.get(date), days_b.get(date)
+
+    def _set_or_clear(days, value):
+        if value is None:
+            days.pop(date, None)
+        else:
+            days[date] = value
+
+    _set_or_clear(days_a, cell_b)
+    _set_or_clear(days_b, cell_a)
+    week = dict(week)
+    week["assignments"] = {**week["assignments"], resolved["worker_a_id"]: days_a, resolved["worker_b_id"]: days_b}
+    roster = roster_render.set_week(roster, sunday, week)
+    roster_render.save_roster(roster)
+    return {"date": date, "worker_a_id": resolved["worker_a_id"], "worker_b_id": resolved["worker_b_id"]}
+
+
+# ---- roster_worker_note_set ----
+# Sets a worker's GENERAL (permanent) notes — the weekly note has a direct
+# input in the UI already, so the agent's value-add here is the standing
+# preference (e.g. "לא יכול לפני 16:00"), not the one-off weekly line.
+
+def _roster_worker_note_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
+    notes = params.get("notes")
+    notes = notes.strip() if isinstance(notes, str) else ""
+    return {"worker_id": worker["id"], "worker_name": worker["name"], "notes": notes}
+
+
+def _roster_worker_note_set_preview(resolved, ctx):
+    roster = ctx
+    worker = next(w for w in roster["workers"] if w["id"] == resolved["worker_id"])
+    return {
+        "before": f'{resolved["worker_name"]} — הערות קבועות: {worker.get("general_notes") or "—"}',
+        "after": f'{resolved["worker_name"]} — הערות קבועות: {resolved["notes"] or "—"}',
+        "warnings": [],
+        "anchor": {"kind": "roster_worker", "worker_id": resolved["worker_id"]},
+    }
+
+
+def _roster_worker_note_set_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    roster = dict(roster)
+    roster["workers"] = [
+        {**w, "general_notes": resolved["notes"]} if w["id"] == resolved["worker_id"] else w
+        for w in roster["workers"]
+    ]
+    roster_render.save_roster(roster)
+    return {"worker_id": resolved["worker_id"], "notes": resolved["notes"]}
+
+
+def _ctx_roster(msg):
+    return roster_render.load_roster()
+
+
+def _render_roster_ctx(roster):
+    if roster is None:
+        return "אין טבלת משמרות טעונה."
+    lines = ["עובדי קבלה פעילים:"]
+    for w in roster["workers"]:
+        if not w.get("active", True):
+            continue
+        suffix = f' (הערות קבועות: {w["general_notes"]})' if w.get("general_notes") else ""
+        lines.append(f'- {w["name"]}{suffix}')
+    lines.append("משמרות אפשריות (מזהה — שעות): " + ", ".join(f'{s["id"]} {s["time"]}' for s in roster["shift_slots"]))
+    return "\n".join(lines)
+
+
+# ============================================================
 # Context helpers (shape: (entries, allowed_indices) or raw value)
 # ============================================================
 
@@ -1361,6 +1594,56 @@ ACTIONS = {
         ],
         validate=_complaint_create_validate, preview=_complaint_create_preview, apply=_complaint_create_apply,
         needs_rebuild=False, destructive=False,
+    ),
+    "roster_cell_set": Action(
+        id="roster_cell_set", label="משמרות קבלה", section="shifts",
+        description="לשבץ עובד/ת למשמרת ביום ספציפי בטבלת המשמרות",
+        examples=["תשבץ את דביר ליום שלישי למשמרת ערב", "איתי במשמרת מזנון ביום רביעי"],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[
+            ("worker_name", "str", True, "שם העובד/ת"),
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
+            ("value", "str", True, 'מזהה משמרת (morning/mid/evening וכו׳) אם מתאים, אחרת שעה חופשית ("15:00-20:30") או תיאור ("מזנון")'),
+        ],
+        validate=_roster_cell_set_validate, preview=_roster_cell_set_preview, apply=_roster_cell_set_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "roster_cell_clear": Action(
+        id="roster_cell_clear", label="משמרות קבלה", section="shifts",
+        description="להסיר שיבוץ קיים של עובד/ת ביום ספציפי",
+        examples=["תמחק את המשמרת של נועם בשישי", "מנשה לא עובד/ת בשבת השבוע"],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[
+            ("worker_name", "str", True, "שם העובד/ת"),
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
+        ],
+        validate=_roster_cell_clear_validate, preview=_roster_cell_clear_preview, apply=_roster_cell_clear_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "roster_swap": Action(
+        id="roster_swap", label="משמרות קבלה", section="shifts",
+        description="להחליף בין המשמרות של שני עובדים באותו יום",
+        examples=["תחליף בין נתן לדביר ביום רביעי", "תחליף את המשמרות של איתי ומאיה בשבת"],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[
+            ("worker_a_name", "str", True, "שם העובד/ת הראשון/ה"),
+            ("worker_b_name", "str", True, "שם העובד/ת השני/ה"),
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
+        ],
+        validate=_roster_swap_validate, preview=_roster_swap_preview, apply=_roster_swap_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "roster_worker_note_set": Action(
+        id="roster_worker_note_set", label="משמרות קבלה", section="shifts",
+        description="לעדכן את ההעדפות הקבועות (התמידיות, לא רק לשבוע אחד) של עובד/ת",
+        examples=['תעדכן שאיתי לא יכול לפני 16:00 בגלל עבודה במשרד', 'תוסיף לדביר שהוא מעדיף משמרות בוקר'],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[
+            ("worker_name", "str", True, "שם העובד/ת"),
+            ("notes", "str", True, "הטקסט המלא והמעודכן של ההעדפות הקבועות (מחליף את הקיים, לא מוסיף שורה)"),
+        ],
+        validate=_roster_worker_note_set_validate, preview=_roster_worker_note_set_preview,
+        apply=_roster_worker_note_set_apply, needs_rebuild=False, destructive=False,
     ),
 }
 
