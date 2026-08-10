@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { getSchedule, publishSchedule, saveSchedule } from '../../api'
+import { getScheduleMonth, getScheduleMonths, publishSchedule, saveScheduleMonth } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
 import SchedulePrintSheet from '../SchedulePrintSheet'
-import { resolveDay, serializeEntries, parseEntries } from '../../scheduleUtils'
+import { resolveDay, serializeEntries, parseEntries, todayIsoLocal } from '../../scheduleUtils'
 
 const HEBREW_WEEKDAYS = { 0: 'ראשון', 1: 'שני', 2: 'שלישי', 3: 'רביעי', 4: 'חמישי', 5: 'שישי', 6: 'שבת' }
 
@@ -132,23 +132,55 @@ function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
 
 export default function MonthlyHours() {
   const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
+  const [months, setMonths] = useState(null) // [{key, hebrew_month, year, is_published, is_current}]
+  const [monthKey, setMonthKey] = useState(null)
   const [schedule, setSchedule] = useState(null)
   const [error, setError] = useState(null)
   const [editingDate, setEditingDate] = useState(null)
   const [saveMsg, setSaveMsg] = useState(null)
   const [printing, setPrinting] = useState(false)
+  const todayRowRef = useRef(null)
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
+  // Same isoDate() convention used for exception keys/anchors below, so
+  // "today" compares apples-to-apples against each row's `iso` — doubles as
+  // visible proof of date-awareness for the pitch demo. LOCAL date, not
+  // isoDate(new Date()) — that goes through toISOString() (UTC) and would
+  // highlight the wrong row for any local time before 03:00 in Israel.
+  const todayIso = todayIsoLocal()
+
   useEffect(() => {
-    getSchedule()
-      .then(setSchedule)
+    getScheduleMonths()
+      .then((list) => {
+        setMonths(list)
+        setMonthKey((list.find((m) => m.is_current) || list[0])?.key ?? null)
+      })
       .catch((e) => setError(e.message))
   }, [])
 
+  useEffect(() => {
+    if (!monthKey) return
+    setSchedule(null)
+    getScheduleMonth(monthKey)
+      .then(setSchedule)
+      .catch((e) => setError(e.message))
+  }, [monthKey])
+
+  // Scroll today's row into view once per month load — only meaningful on
+  // the month that actually contains today. Sections remount on tab switch
+  // (Dashboard keys on activeSection), so this re-fires every time the tab
+  // reopens, not just once per app lifetime.
+  useEffect(() => {
+    if (schedule && todayRowRef.current) scrollToAnchor(todayRowRef.current)
+  }, [schedule])
+
   if (error) return <div className="text-base text-danger">שגיאה: {error}</div>
-  if (!schedule) return <div className="text-base text-ink-subtle">טוען לוח זמנים...</div>
+  if (!months || !schedule) return <div className="text-base text-ink-subtle">טוען לוח זמנים...</div>
 
   const days = daysInRange(schedule.start_date, schedule.end_date)
+  const monthIsCurrent = months.find((m) => m.key === monthKey)?.is_current
+  const monthIsPublished = months.find((m) => m.key === monthKey)?.is_published
+  const monthIndex = months.findIndex((m) => m.key === monthKey)
 
   // schedule_weekly_default_set has no single natural row (it's a per-day
   // table) — anchor on the first visible day matching that weekday.
@@ -171,7 +203,7 @@ export default function MonthlyHours() {
     }
     setSchedule(next)
     try {
-      await saveSchedule(next)
+      await saveScheduleMonth(monthKey, next)
       setSaveMsg('נשמר')
     } catch (e) {
       setError(e.message)
@@ -180,9 +212,11 @@ export default function MonthlyHours() {
 
   async function handlePublish() {
     try {
-      await saveSchedule(schedule)
-      await publishSchedule()
+      await saveScheduleMonth(monthKey, schedule)
+      await publishSchedule(monthKey)
       setSaveMsg('פורסם ועודכן אצל הבוט')
+      // Publishing one month never unpublishes another — each is independent.
+      setMonths((prev) => prev.map((m) => (m.key === monthKey ? { ...m, is_published: true } : m)))
     } catch (e) {
       setError(e.message)
     }
@@ -192,6 +226,22 @@ export default function MonthlyHours() {
     <div>
       {printing && <SchedulePrintSheet schedule={schedule} onClose={() => setPrinting(false)} />}
       <div className="mb-1 flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <button
+            disabled={monthIndex <= 0}
+            onClick={() => setMonthKey(months[monthIndex - 1].key)}
+            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
+          >
+            → חודש קודם
+          </button>
+          <button
+            disabled={monthIndex < 0 || monthIndex >= months.length - 1}
+            onClick={() => setMonthKey(months[monthIndex + 1].key)}
+            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
+          >
+            חודש הבא ←
+          </button>
+        </div>
         <h1 className="m-0 text-2xl font-extrabold">
           טבלת שעות חודשית — {schedule.hebrew_month} {schedule.year}
         </h1>
@@ -211,9 +261,16 @@ export default function MonthlyHours() {
           </button>
         </div>
       </div>
-      <p className="m-0 mb-5 text-base text-ink-muted">
+      <p className="m-0 mb-3 text-base text-ink-muted">
         ברירת המחדל מבוססת על שעות השבוע הרגילות — עריכה נדרשת רק לימים שחורגים ממנה. עריכות ימים נשמרות אוטומטית כטיוטה; "פרסם" שולח את הלוח הנוכחי לבוט.
       </p>
+
+      {!monthIsPublished && (
+        <div className="mb-5 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-bold text-warning">
+          ⚠ החודש הזה עדיין לא פורסם אצל הבוט — הוא טיוטה בלבד עד "פרסם".
+          {monthIsCurrent && ' זהו החודש הנוכחי.'}
+        </div>
+      )}
 
       {proposal?.anchor?.kind === 'schedule_publish' && (
         <div className="mb-5">
@@ -238,11 +295,20 @@ export default function MonthlyHours() {
           const exception = schedule.exceptions[iso]
           const isEditing = editingDate === iso
           const resolved = resolveDay(weekdayDefault, exception)
+          const isToday = iso === todayIso
 
           return (
-            <div key={iso} className="grid gap-2 border-t border-border-subtle px-4.5 py-3 text-sm" style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}>
-              <div className="font-semibold tabular-nums">{d.getDate()}.{d.getMonth() + 1}</div>
-              <div className="text-ink-subtle">{HEBREW_WEEKDAYS[weekday]}</div>
+            <div
+              key={iso}
+              ref={isToday ? todayRowRef : null}
+              className={`grid gap-2 border-t border-border-subtle px-4.5 py-3 text-sm ${isToday ? 'bg-primary/10' : ''}`}
+              style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}
+            >
+              <div className={`tabular-nums ${isToday ? 'font-extrabold text-ink' : 'font-semibold'}`}>
+                {d.getDate()}.{d.getMonth() + 1}
+                {isToday && <span className="mr-1.5 rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-ink">היום</span>}
+              </div>
+              <div className={isToday ? 'font-bold text-ink' : 'text-ink-subtle'}>{HEBREW_WEEKDAYS[weekday]}</div>
               <div>
                 {resolved.closed ? (
                   <span className="font-bold text-danger">

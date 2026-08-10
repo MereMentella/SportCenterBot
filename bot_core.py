@@ -107,23 +107,29 @@ def date_context_prefix(user_text, today=None):
 def load_knowledge_base_folder():
     """Reads every .txt file in knowledge_base/ and merges them into one string.
 
-    Only the currently-published לוח_זמנים_* file (if any) is included — Drive
-    sync can resurrect a stale schedule file it never deletes (see
-    drive_sync.sync_all()), and two schedule files loaded together overflow
-    the model's token budget and break /ask. This is the read-side half of
-    that guard; schedule_render.render_to_kb() is the write-side half.
+    Every currently-*published* month's לוח_זמנים_* file is included — as of
+    2026-08-10 the bot can know about more than one month at once (current +
+    next), each independently published or not; an unpublished month simply
+    isn't in this allowlist yet. What's still excluded is a filename that
+    doesn't belong to ANY published month — that's the guard against Drive
+    resurrecting a stale, already-deleted schedule file (drive_sync.sync_all()
+    never deletes) rather than against having two legitimate months at once.
+    This is the read-side half of the guard; schedule_render.publish_month()
+    is the write-side half.
     """
-    current_schedule_filename = None
-    schedule = schedule_render.load_schedule()
-    if schedule:
-        current_schedule_filename = schedule_render.filename_for(schedule)
+    book = schedule_render.load_book()
+    published_filenames = {
+        schedule_render.filename_for(schedule_render.get_month(book, key))
+        for key in book.get("published", [])
+        if schedule_render.get_month(book, key) is not None
+    }
 
     sections = []
     if os.path.isdir(KNOWLEDGE_BASE_FOLDER):
         for filename in sorted(os.listdir(KNOWLEDGE_BASE_FOLDER)):
             if not filename.endswith(".txt"):
                 continue
-            if filename.startswith("לוח_זמנים") and filename != current_schedule_filename:
+            if filename.startswith("לוח_זמנים") and filename not in published_filenames:
                 continue
             content = load_file(os.path.join(KNOWLEDGE_BASE_FOLDER, filename))
             if content:

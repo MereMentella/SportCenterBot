@@ -183,6 +183,15 @@ def one_shot_json(providers, prompt):
                 config=genai_types.GenerateContentConfig(
                     http_options=genai_types.HttpOptions(timeout=30000),
                     response_mime_type="application/json",
+                    # gemini-3.5-flash thinks by default; on a long enough
+                    # prompt (e.g. agent.py's clarify-continuation calls,
+                    # which carry the original request + question + answer)
+                    # invisible thinking tokens can eat enough of the output
+                    # budget that resp.text comes back mid-JSON with no
+                    # closing brace. Every one_shot_json caller wants a
+                    # short structured object, not reasoning — turn thinking
+                    # off outright rather than trimming prompts around it.
+                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
                 ),
             )
             return resp.text

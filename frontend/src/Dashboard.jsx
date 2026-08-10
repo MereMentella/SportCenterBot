@@ -24,6 +24,9 @@ export default function Dashboard() {
   const [activeSection, setActiveSection] = useState('kb')
   const [agentOpen, setAgentOpen] = useState(true)
   const [dataVersion, setDataVersion] = useState(0)
+  // Owned here (not inside AgentPanel) because PendingProposalProvider —
+  // the parent of AgentPanel — needs it too, for approve/reject calls.
+  const [agentSessionId, setAgentSessionId] = useState(null)
 
   const ActiveSection = sections[activeSection]
 
@@ -33,7 +36,7 @@ export default function Dashboard() {
   }
 
   return (
-    <PendingProposalProvider onApplied={handleApplied}>
+    <PendingProposalProvider sessionId={agentSessionId} onApplied={handleApplied}>
       <div
         dir="rtl"
         className="flex h-svh flex-col overflow-hidden bg-white text-ink"
@@ -45,6 +48,8 @@ export default function Dashboard() {
             open={agentOpen}
             onToggle={() => setAgentOpen((v) => !v)}
             onJumpToSection={setActiveSection}
+            sessionId={agentSessionId}
+            onSessionId={setAgentSessionId}
           />
           <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
             <div

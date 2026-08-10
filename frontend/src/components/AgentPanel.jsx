@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
-import { getAgentActions, proposeAgentChange } from '../api'
+import { getAgentActions, proposeAgentChange, resetAgentSession } from '../api'
 import { usePendingProposal, prefersReducedMotion } from '../PendingProposalContext'
 import { SUGGESTION_COLOR, SUGGESTION_BG } from './SuggestionControls'
 
-export default function AgentPanel({ open, onToggle, onJumpToSection }) {
+export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId, onSessionId }) {
   const [history, setHistory] = useState([])
   const [input, setInput] = useState('')
   const [stage, setStage] = useState(null) // null | 'routing' | 'drafting'
   const [actions, setActions] = useState([])
-  const { proposal, status, error, propose } = usePendingProposal()
+  const { proposal, status, error, propose, clear } = usePendingProposal()
 
   const textareaRef = useRef(null)
 
@@ -28,10 +28,28 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
       // the two real LLM calls propose() makes under the hood, surfaced so
       // the extra latency reads as work rather than lag.
       const routingTimer = setTimeout(() => setStage('drafting'), 700)
-      const result = await proposeAgentChange(message)
+      const result = await proposeAgentChange(message, sessionId)
       clearTimeout(routingTimer)
 
-      if (result.action === 'unsupported') {
+      // The backend mints a session id on first contact — every response
+      // carries it back so the next request can send it and get memory.
+      if (result.session_id && result.session_id !== sessionId) onSessionId?.(result.session_id)
+
+      if (result.action === 'cancelled') {
+        setHistory((h) => [...h, { role: 'agent', text: result.message }])
+        clear()
+      } else if (result.action === 'clarify') {
+        // No proposal_id, nothing stored client-side — the backend holds
+        // the open task. Whatever the staff member types next is sent as a
+        // plain follow-up and the server resolves it as the answer.
+        setHistory((h) => [...h, { role: 'agent', text: result.question }])
+      } else if (result.action === 'abandoned') {
+        setHistory((h) => [...h, { role: 'agent', text: result.message }])
+      } else if (result.action === 'answer') {
+        // A genuine question, not a data change — plain text back, no
+        // proposal card, no task state to track.
+        setHistory((h) => [...h, { role: 'agent', text: result.answer }])
+      } else if (result.action === 'unsupported') {
         setHistory((h) => [...h, { role: 'agent', text: result.reason || 'לא הבנתי את הבקשה, אפשר לנסח מחדש?' }])
       } else {
         setHistory((h) => [...h, { role: 'agent', text: `הצעה מוכנה — ${result.label}`, proposalId: result.proposal_id }])
@@ -45,6 +63,12 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
     } finally {
       setStage(null)
     }
+  }
+
+  async function handleNewConversation() {
+    if (sessionId) resetAgentSession(sessionId).catch(() => {})
+    setHistory([])
+    clear()
   }
 
   const groupedActions = actions.reduce((acc, a) => {
@@ -85,12 +109,23 @@ export default function AgentPanel({ open, onToggle, onJumpToSection }) {
             <div className="text-2xs text-ink-muted">מנסח בקשה, מבקש אישור לפני שינוי</div>
           </div>
         </div>
-        <button
-          onClick={onToggle}
-          className="flex h-7 w-7 items-center justify-center rounded-lg border border-border bg-white text-sm text-ink-muted hover:bg-border"
-        >
-          ›
-        </button>
+        <div className="flex items-center gap-1.5">
+          {history.length > 0 && (
+            <button
+              onClick={handleNewConversation}
+              title="שיחה חדשה"
+              className="flex h-7 items-center justify-center rounded-lg border border-border bg-white px-2 text-2xs font-bold text-ink-muted hover:bg-border"
+            >
+              שיחה חדשה
+            </button>
+          )}
+          <button
+            onClick={onToggle}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-border bg-white text-sm text-ink-muted hover:bg-border"
+          >
+            ›
+          </button>
+        </div>
       </div>
 
       <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4.5">

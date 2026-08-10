@@ -39,18 +39,142 @@ LIST_KEYS = ("announcements", "separate", "events")
 _TIME_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
 
 
-def load_schedule(path=SCHEDULE_JSON):
+def _month_key(schedule):
+    return schedule["start_date"][:7]
+
+
+def month_key_for(date):
+    return f"{date.year:04d}-{date.month:02d}"
+
+
+def normalize_book(raw):
+    """Migrates any on-disk shape (pre-v2 flat, v2 flat, v3-single-published,
+    or v3-multi-published) to the current v3 book shape {"version": 3,
+    "months": {"YYYY-MM": <flat month>}, "published": [key, ...]}.
+    `published` is a LIST — every month is independently published or not,
+    there is no longer a single exclusive "the" published month (2026-08-10:
+    both the current and next month's hours are meant to be visible to the
+    bot at once; only an unpublished month is hidden from it). A bare string
+    from an earlier session's single-key shape is wrapped for compatibility.
+    Pure, disk-free — safe on old, new, or hand-edited data."""
+    if raw is None:
+        return {"version": 3, "months": {}, "published": []}
+    if "months" in raw:
+        months = {k: normalize_schedule(v) for k, v in raw.get("months", {}).items()}
+        published_raw = raw.get("published")
+        if isinstance(published_raw, str):
+            published_raw = [published_raw] if published_raw else []
+        published = [k for k in (published_raw or []) if k in months]
+        return {"version": 3, "months": months, "published": published}
+    # Legacy flat single-month file (v1/v2) — the one month it holds becomes
+    # both the sole entry and the published one, so every existing caller's
+    # behavior is unchanged when there's nothing to switch between yet.
+    month = normalize_schedule(raw)
+    key = _month_key(month)
+    return {"version": 3, "months": {key: month}, "published": [key]}
+
+
+def load_book(path=SCHEDULE_JSON):
     if not os.path.exists(path):
-        return None
+        return {"version": 3, "months": {}, "published": []}
     with open(path, encoding="utf-8") as handle:
-        return normalize_schedule(json.load(handle))
+        return normalize_book(json.load(handle))
+
+
+def save_book(book, path=SCHEDULE_JSON):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(book, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+def get_month(book, key):
+    return book.get("months", {}).get(key)
+
+
+def set_month(book, key, month):
+    book = dict(book)
+    months = dict(book.get("months", {}))
+    months[key] = normalize_schedule(month)
+    book["months"] = months
+    return book
+
+
+def ensure_months(book, today=None):
+    """Guarantees the calendar-current and next month both exist, copying
+    weekly_defaults forward from the most recently added month (or the
+    built-in fallback if there's nothing on disk yet). Returns (book,
+    changed) — pure, disk-free; callers persist only when changed is True.
+    Called lazily on every /api/schedule* read so a month rollover needs no
+    cron: the first request after midnight on the 1st just creates it."""
+    today = today or datetime.date.today()
+    changed = False
+    for offset in (0, 1):
+        month_num = today.month - 1 + offset
+        year = today.year + month_num // 12
+        month = month_num % 12 + 1
+        key = f"{year:04d}-{month:02d}"
+        if get_month(book, key) is None:
+            source_key = max(book.get("months", {}), default=None)
+            source_defaults = book["months"][source_key]["weekly_defaults"] if source_key else None
+            book = set_month(book, key, default_schedule_for_month(year, month, weekly_defaults=source_defaults))
+            changed = True
+    if not book.get("published") and book.get("months"):
+        book = dict(book)
+        book["published"] = [sorted(book["months"])[0]]
+        changed = True
+    return book, changed
+
+
+def publish_month(month_key, path=SCHEDULE_JSON):
+    """Publishes one month to the bot's knowledge base — writes/overwrites
+    that month's own KB file and marks it published, without touching any
+    sibling month's file. Publishing month A only ever exchanges A's own
+    content for A's newer content; a B that's already published stays
+    published and untouched, which is the whole point of moving away from a
+    single exclusive "the" published month (2026-08-10 decision — both the
+    current and next month's hours should be visible to the bot whenever
+    each has been deliberately published). Only files that don't belong to
+    any currently-known month get cleaned up here (a stray Drive-resurrected
+    old file, still real risk — drive_sync.sync_all() never deletes).
+    Shared by the dashboard's Publish button and the AI agent's
+    schedule_publish action so the two paths can never drift apart."""
+    book = load_book(path)
+    schedule = get_month(book, month_key)
+    if schedule is None:
+        raise ValueError("No schedule for that month.")
+    keep_filenames = {filename_for(m) for m in book.get("months", {}).values()}
+    result_path = render_to_kb(schedule, keep_filenames=keep_filenames)
+    book = dict(book)
+    published = list(book.get("published") or [])
+    if month_key not in published:
+        published.append(month_key)
+    book["published"] = published
+    save_book(book, path)
+    return result_path
+
+
+def load_schedule(month_key=None, path=SCHEDULE_JSON):
+    """Flat single-month read — unchanged shape/contract for every existing
+    caller. No month_key given -> the earliest published month, for callers
+    that just want *a* schedule and don't care which (arbitrary but
+    deterministic; most such callers now pass an explicit month_key)."""
+    book = load_book(path)
+    if month_key:
+        return get_month(book, month_key)
+    published = sorted(book.get("published") or [])
+    if not published:
+        return None
+    return get_month(book, published[0])
 
 
 def save_schedule(schedule, path=SCHEDULE_JSON):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(schedule, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
+    """Flat single-month write — the schedule's own start_date says which
+    month slot it belongs to, so callers don't need to pass a key."""
+    key = _month_key(schedule)
+    book = load_book(path)
+    book = set_month(book, key, schedule)
+    save_book(book, path)
 
 
 def normalize_schedule(schedule):
@@ -244,17 +368,23 @@ def filename_for(schedule):
     return f"לוח_זמנים_{schedule['hebrew_month']}_{schedule['year']}.txt"
 
 
-def render_to_kb(schedule=None, folder=KB_FOLDER):
-    """Publishes the schedule and enforces that exactly one לוח_זמנים_* file
-    is ever live — a second one (e.g. a stale month Drive resurrects, since
-    drive_sync.sync_all() never deletes) overflows the model's token budget
-    and breaks /ask. See bot_core.load_knowledge_base_folder() for the
-    read-side half of this guard."""
+def render_to_kb(schedule=None, folder=KB_FOLDER, keep_filenames=None):
+    """Writes one month's schedule text into the KB folder. Multiple months
+    can legitimately coexist there now (2026-08-10: current + next both
+    publishable independently) — what still isn't legitimate is a stray
+    file belonging to no known month, which is exactly what a Drive
+    resurrection of an old, deleted month would look like
+    (drive_sync.sync_all() never deletes). `keep_filenames`, when given, is
+    the full allowlist of every known month's filename (see publish_month);
+    anything לוח_זמנים_*-prefixed NOT in that set gets removed. Omitted ->
+    falls back to the old single-file-exclusive behavior, for any caller
+    that still wants it."""
     schedule = schedule or load_schedule()
     target_name = filename_for(schedule)
+    keep = keep_filenames if keep_filenames is not None else {target_name}
     if os.path.isdir(folder):
         for existing in os.listdir(folder):
-            if existing.startswith("לוח_זמנים") and existing != target_name:
+            if existing.startswith("לוח_זמנים") and existing not in keep:
                 os.remove(os.path.join(folder, existing))
     path = os.path.join(folder, target_name)
     with open(path, "w", encoding="utf-8") as handle:

@@ -551,17 +551,42 @@ def _kb_item_delete_apply(resolved):
 import datetime  # noqa: E402
 
 
+def _ctx_has_schedule(ctx):
+    return bool(ctx and (ctx.get("current") or ctx.get("next")))
+
+
+def _month_for_date(ctx, date_iso):
+    """Resolves which of the two loaded months (ctx={"current":.., "next":..},
+    see agent_context.schedule_summary) a date belongs to. Raises naming the
+    months that ARE available, so the model's next answer can suggest one."""
+    available = []
+    for month in (ctx.get("current"), ctx.get("next")):
+        if month is None:
+            continue
+        available.append(f'{month["hebrew_month"]} {month["year"]} ({month["start_date"]} עד {month["end_date"]})')
+        if month["start_date"] <= date_iso <= month["end_date"]:
+            return month
+    raise AgentValidationError(
+        "התאריך מחוץ לחודשים הטעונים."
+        + (f' חודשים זמינים: {" / ".join(available)}.' if available else " אין לוח זמנים טעון.")
+    )
+
+
+def _ctx_month_by_key(ctx, month_key):
+    for month in (ctx.get("current"), ctx.get("next")):
+        if month and month["start_date"][:7] == month_key:
+            return month
+    return None
+
+
 def _schedule_day_set_validate(params, ctx):
-    if ctx is None:
-        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    if not _ctx_has_schedule(ctx):
+        raise AgentValidationError("אין לוח זמנים טעון.")
     try:
         parsed = datetime.date.fromisoformat(str(params.get("date")))
     except (TypeError, ValueError):
         raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-09-12).")
-    start = datetime.date.fromisoformat(ctx["start_date"])
-    end = datetime.date.fromisoformat(ctx["end_date"])
-    if not (start <= parsed <= end):
-        raise AgentValidationError(f'התאריך מחוץ לטווח הלוח הטעון ({ctx["start_date"]} עד {ctx["end_date"]}).')
+    month = _month_for_date(ctx, parsed.isoformat())
     closed = bool(params.get("closed", False))
     pool = params.get("pool")
     gym = params.get("gym")
@@ -581,6 +606,7 @@ def _schedule_day_set_validate(params, ctx):
         "separate": _parse_entries(params.get("separate"), "רחצה נפרדת"),
         "announcements": _parse_entries(params.get("announcements"), "הודעות"),
         "_weekday": parsed.weekday(),
+        "_month_key": month["start_date"][:7],
     }
 
 
@@ -632,8 +658,9 @@ def _render_day_state(state):
 
 def _day_before_after(resolved, ctx, new_entry):
     date = datetime.date.fromisoformat(resolved["date"])
-    weekly_defaults = ctx.get("weekly_defaults", {})
-    exceptions = ctx.get("exceptions", {})
+    month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
+    weekly_defaults = month.get("weekly_defaults", {})
+    exceptions = month.get("exceptions", {})
 
     before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
     hypothetical = dict(exceptions)
@@ -656,7 +683,7 @@ def _schedule_day_set_preview(resolved, ctx):
 
 
 def _schedule_day_set_apply(resolved):
-    schedule = schedule_render.load_schedule()
+    schedule = schedule_render.load_schedule(month_key=resolved["_month_key"])
     if schedule is None:
         raise ValueError("הלוח כבר לא קיים — נסח את הבקשה מחדש.")
     exceptions = schedule.setdefault("exceptions", {})
@@ -671,21 +698,23 @@ def _schedule_day_set_apply(resolved):
 # ============================================================
 
 def _schedule_day_reset_validate(params, ctx):
-    if ctx is None:
-        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    if not _ctx_has_schedule(ctx):
+        raise AgentValidationError("אין לוח זמנים טעון.")
     try:
         parsed = datetime.date.fromisoformat(str(params.get("date")))
     except (TypeError, ValueError):
         raise AgentValidationError("תאריך לא תקין.")
-    if parsed.isoformat() not in ctx.get("exceptions", {}):
+    month = _month_for_date(ctx, parsed.isoformat())
+    if parsed.isoformat() not in month.get("exceptions", {}):
         raise AgentValidationError("אין חריגה קיימת בתאריך הזה לאיפוס.")
-    return {"date": parsed.isoformat(), "_weekday": parsed.weekday()}
+    return {"date": parsed.isoformat(), "_weekday": parsed.weekday(), "_month_key": month["start_date"][:7]}
 
 
 def _schedule_day_reset_preview(resolved, ctx):
     date = datetime.date.fromisoformat(resolved["date"])
-    weekly_defaults = ctx.get("weekly_defaults", {})
-    exceptions = ctx.get("exceptions", {})
+    month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
+    weekly_defaults = month.get("weekly_defaults", {})
+    exceptions = month.get("exceptions", {})
 
     before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
     after_state = schedule_render._resolve_day(date, weekly_defaults, {k: v for k, v in exceptions.items() if k != resolved["date"]})
@@ -701,7 +730,7 @@ def _schedule_day_reset_preview(resolved, ctx):
 
 
 def _schedule_day_reset_apply(resolved):
-    schedule = schedule_render.load_schedule()
+    schedule = schedule_render.load_schedule(month_key=resolved["_month_key"])
     if schedule is None:
         raise ValueError("הלוח כבר לא קיים.")
     exceptions = schedule.get("exceptions", {})
@@ -717,8 +746,13 @@ def _schedule_day_reset_apply(resolved):
 # ============================================================
 
 def _schedule_weekly_default_set_validate(params, ctx):
-    if ctx is None:
-        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    # Scoped to the current month only — a weekly default is the recurring
+    # pattern, and changing it a month ahead of time (before staff have even
+    # started using that month) is a rarer, more deliberate action than a
+    # specific date/event on next month's table. Do that from the dashboard
+    # directly on the month in question if it's ever needed.
+    if not ctx.get("current"):
+        raise AgentValidationError("אין לוח זמנים טעון לחודש הנוכחי.")
     name = params.get("weekday_name")
     if name not in _NAME_TO_WEEKDAY:
         raise AgentValidationError("שם היום לא זוהה. יש לציין יום בעברית (ראשון עד שבת).")
@@ -740,11 +774,12 @@ def _schedule_weekly_default_set_validate(params, ctx):
     return {
         "weekday": weekday, "weekday_name": name, "pool": pool, "gym": gym,
         "events": events, "separate": separate, "announcements": announcements,
+        "_month_key": ctx["current"]["start_date"][:7],
     }
 
 
 def _schedule_weekly_default_set_preview(resolved, ctx):
-    default = ctx["weekly_defaults"].get(str(resolved["weekday"]), {})
+    default = ctx["current"]["weekly_defaults"].get(str(resolved["weekday"]), {})
     after_default = dict(default)
     if resolved["pool"]:
         after_default["pool"] = resolved["pool"]
@@ -765,7 +800,7 @@ def _schedule_weekly_default_set_preview(resolved, ctx):
 
 
 def _schedule_weekly_default_set_apply(resolved):
-    schedule = schedule_render.load_schedule()
+    schedule = schedule_render.load_schedule(month_key=resolved["_month_key"])
     if schedule is None:
         raise ValueError("הלוח כבר לא קיים.")
     defaults = schedule.setdefault("weekly_defaults", {})
@@ -794,30 +829,28 @@ _CATEGORY_TO_KEY = {"אירועים": "events", "רחצה נפרדת": "separate
 
 
 def _schedule_day_entry_set_validate(params, ctx):
-    if ctx is None:
-        raise AgentValidationError("אין לוח זמנים טעון החודש.")
+    if not _ctx_has_schedule(ctx):
+        raise AgentValidationError("אין לוח זמנים טעון.")
     try:
         parsed = datetime.date.fromisoformat(str(params.get("date")))
     except (TypeError, ValueError):
         raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-09-12).")
-    start = datetime.date.fromisoformat(ctx["start_date"])
-    end = datetime.date.fromisoformat(ctx["end_date"])
-    if not (start <= parsed <= end):
-        raise AgentValidationError(f'התאריך מחוץ לטווח הלוח הטעון ({ctx["start_date"]} עד {ctx["end_date"]}).')
+    month = _month_for_date(ctx, parsed.isoformat())
     category = params.get("category")
     if category not in _CATEGORY_TO_KEY:
         raise AgentValidationError("קטגוריה לא זוהתה. יש לבחור אירועים / רחצה נפרדת / הודעות.")
     entries = _parse_entries(params.get("entries"), category) or []
     return {
         "date": parsed.isoformat(), "category": category, "key": _CATEGORY_TO_KEY[category],
-        "entries": entries, "_weekday": parsed.weekday(),
+        "entries": entries, "_weekday": parsed.weekday(), "_month_key": month["start_date"][:7],
     }
 
 
 def _schedule_day_entry_set_preview(resolved, ctx):
     date = datetime.date.fromisoformat(resolved["date"])
-    weekly_defaults = ctx.get("weekly_defaults", {})
-    exceptions = ctx.get("exceptions", {})
+    month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
+    weekly_defaults = month.get("weekly_defaults", {})
+    exceptions = month.get("exceptions", {})
 
     before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
     existing_entry = dict(exceptions.get(resolved["date"], {}))
@@ -841,7 +874,7 @@ def _schedule_day_entry_set_preview(resolved, ctx):
 
 
 def _schedule_day_entry_set_apply(resolved):
-    schedule = schedule_render.load_schedule()
+    schedule = schedule_render.load_schedule(month_key=resolved["_month_key"])
     if schedule is None:
         raise ValueError("הלוח כבר לא קיים — נסח את הבקשה מחדש.")
     exceptions = schedule.setdefault("exceptions", {})
@@ -859,25 +892,30 @@ def _schedule_day_entry_set_apply(resolved):
 # ============================================================
 
 def _schedule_publish_validate(params, ctx):
-    if ctx is None:
+    # Scoped to the current calendar month, same reasoning as
+    # schedule_weekly_default_set — "פרסם את הלוח" from a plain-text request
+    # means the month in front of everyone right now. Publishing next month
+    # early is a deliberate act done from its own tab in the dashboard.
+    if not ctx.get("current"):
         raise AgentValidationError("אין לוח זמנים טעון לפרסום.")
-    return {}
+    return {"_month_key": ctx["current"]["start_date"][:7]}
 
 
 def _schedule_publish_preview(resolved, ctx):
+    month = ctx["current"]
     return {
         "before": "הלוח הנוכחי אצל הבוט (לפני הפרסום)",
-        "after": f'לוח {ctx["hebrew_month"]} {ctx["year"]} יפורסם ויעדכן את הבוט מיידית',
+        "after": f'לוח {month["hebrew_month"]} {month["year"]} יפורסם ויעדכן את הבוט מיידית',
         "warnings": [],
         "anchor": {"kind": "schedule_publish"},
     }
 
 
 def _schedule_publish_apply(resolved):
-    schedule = schedule_render.load_schedule()
-    if schedule is None:
+    try:
+        path = schedule_render.publish_month(resolved["_month_key"])
+    except ValueError:
         raise ValueError("אין לוח זמנים לפרסום.")
-    path = schedule_render.render_to_kb(schedule)
     return {"path": os.path.basename(path)}
 
 

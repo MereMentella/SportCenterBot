@@ -9,6 +9,7 @@ complaint, this endpoint logs it to Sheets via sheets_write.py.
 """
 
 import asyncio
+import datetime
 import logging
 import os
 import sys
@@ -124,6 +125,10 @@ async def on_startup():
 
     notices_render.render_special_instructions()
     initialize_gemini()
+    try:
+        _load_ensure_months()  # materializes current+next month on disk at boot, not just on first request
+    except Exception as e:
+        logger.error(f"Schedule month bootstrap failed: {e}")
     asyncio.create_task(periodic_knowledge_sync())
 
 
@@ -211,10 +216,16 @@ async def health():
 
 class AgentRequest(BaseModel):
     staff_message: str
+    session_id: str | None = None
 
 
 class AgentApplyRequest(BaseModel):
     proposal_id: str
+    session_id: str | None = None
+
+
+class AgentSessionRequest(BaseModel):
+    session_id: str
 
 
 @app.get("/api/agent/actions")
@@ -225,7 +236,7 @@ async def agent_actions_list():
 @app.post("/api/agent")
 async def agent_propose(req: AgentRequest):
     try:
-        return agent.propose(req.staff_message)
+        return agent.propose(req.staff_message, req.session_id)
     except Exception as e:
         # agent.propose() already turns every model mistake into a clean
         # {"action":"unsupported",...} shape internally — reaching this
@@ -235,9 +246,43 @@ async def agent_propose(req: AgentRequest):
         raise HTTPException(status_code=502, detail="הסוכן לא הצליח לנסח הצעה. נסה שוב.")
 
 
+@app.post("/api/agent/reject")
+async def agent_reject(req: AgentSessionRequest):
+    # Rejection deliberately keeps task memory (unlike apply/reset) — a
+    # reject is usually followed by a correction, and the router needs the
+    # rejected proposal to resolve it against.
+    agent.reject(req.session_id)
+    return {"status": "ok"}
+
+
+@app.post("/api/agent/reset")
+async def agent_reset(req: AgentSessionRequest):
+    agent.reset(req.session_id)
+    return {"status": "ok"}
+
+
+def _current_month_key():
+    return schedule_render.month_key_for(datetime.date.today())
+
+
+def _load_ensure_months():
+    """Every schedule read goes through this — guarantees the current and
+    next month both exist (no cron needed for rollover: the first request
+    after midnight on the 1st just creates the new month), and persists
+    only when something was actually missing."""
+    book = schedule_render.load_book()
+    book, changed = schedule_render.ensure_months(book)
+    if changed:
+        schedule_render.save_book(book)
+    return book
+
+
 @app.get("/api/schedule")
 async def get_schedule():
-    schedule = schedule_render.load_schedule()
+    # Back-compat shape: the current calendar month, flat. New callers use
+    # /api/schedule/months + /api/schedule/{month_key} to see and edit both.
+    book = _load_ensure_months()
+    schedule = schedule_render.get_month(book, _current_month_key())
     if schedule is None:
         raise HTTPException(status_code=404, detail="No schedule created yet")
     return schedule
@@ -252,14 +297,34 @@ async def put_schedule(schedule: dict):
     return {"status": "ok"}
 
 
+@app.get("/api/schedule/months")
+async def get_schedule_months():
+    book = _load_ensure_months()
+    current_key = _current_month_key()
+    published_keys = set(book.get("published") or [])
+    return [
+        {
+            "key": key,
+            "hebrew_month": month["hebrew_month"],
+            "year": month["year"],
+            "is_published": key in published_keys,
+            "is_current": key == current_key,
+        }
+        for key, month in sorted(book.get("months", {}).items())
+    ]
+
+
+class SchedulePublishRequest(BaseModel):
+    month_key: str
+
+
 @app.post("/api/schedule/publish")
-async def publish_schedule():
-    schedule = schedule_render.load_schedule()
-    if schedule is None:
-        raise HTTPException(status_code=404, detail="No schedule to publish")
+async def publish_schedule(req: SchedulePublishRequest):
     try:
-        path = schedule_render.render_to_kb(schedule)
+        path = schedule_render.publish_month(req.month_key)
         rebuild_model()
+    except ValueError:
+        raise HTTPException(status_code=404, detail="No schedule to publish")
     except Exception as e:
         logger.error(f"Schedule publish failed: {e}")
         raise HTTPException(status_code=502, detail="הפרסום נכשל. בדוק את הלוג.")
@@ -267,8 +332,9 @@ async def publish_schedule():
 
 
 @app.get("/api/schedule/export")
-async def export_schedule():
-    schedule = schedule_render.load_schedule()
+async def export_schedule(month: str | None = None):
+    book = _load_ensure_months()
+    schedule = schedule_render.get_month(book, month or _current_month_key())
     if schedule is None:
         raise HTTPException(status_code=404, detail="No schedule to export")
     text = schedule_render.render_schedule_text(schedule)
@@ -280,10 +346,31 @@ async def export_schedule():
     return PlainTextResponse(text, headers={"Content-Disposition": disposition})
 
 
+@app.get("/api/schedule/{month_key}")
+async def get_schedule_month(month_key: str):
+    # Registered after the literal /months, /publish, /export routes above —
+    # FastAPI matches path routes in registration order, and this catch-all
+    # would otherwise swallow those.
+    book = _load_ensure_months()
+    schedule = schedule_render.get_month(book, month_key)
+    if schedule is None:
+        raise HTTPException(status_code=404, detail="No schedule for that month")
+    return schedule
+
+
+@app.put("/api/schedule/{month_key}")
+async def put_schedule_month(month_key: str, schedule: dict):
+    # month_key is a URL convenience, not the source of truth — the schedule
+    # dict's own start_date decides which slot it's saved into (see
+    # schedule_render.save_schedule), same as the bare PUT above.
+    schedule_render.save_schedule(schedule_render.normalize_schedule(schedule))
+    return {"status": "ok"}
+
+
 @app.post("/api/agent/apply")
 async def agent_apply(req: AgentApplyRequest):
     try:
-        result, needs_rebuild = agent.apply(req.proposal_id)
+        result, needs_rebuild = agent.apply(req.proposal_id, req.session_id)
     except ValueError as e:
         # An expired/replayed proposal id, or the action's own staleness
         # check refusing because the underlying data moved since propose() —

@@ -72,6 +72,17 @@ export function isoOfUTC(date) {
   return date.toISOString().slice(0, 10)
 }
 
+// "What calendar day is it right now, for the person at reception" — LOCAL
+// date components, never toISOString() on a local Date (which reflects UTC
+// and silently returns yesterday for any local time before 03:00 in
+// Israel's UTC+3). Deliberately not UTC-based like the range helpers above:
+// those iterate a fixed date range consistently; this answers "today" for
+// a specific person in a specific timezone, which is a different question.
+export function todayIsoLocal() {
+  const now = new Date()
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+}
+
 // Sunday-aligned week blocks covering [startIso, endIso], clipped at both
 // ends — mirrors schedule_render.render_schedule_text's week grouping.
 // Each block is always 7 slots (Sun..Sat); slots outside the range are null.

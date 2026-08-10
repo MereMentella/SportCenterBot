@@ -14,6 +14,7 @@ separate from agent_actions.py so the registry stays about *what an action
 does*, not how to look up the data it acts on.
 """
 
+import datetime
 import re
 import unicodedata
 
@@ -214,36 +215,60 @@ def fingerprint_complaint(record):
 # ---------- Schedule ----------
 
 def schedule_summary():
-    """The draft schedule's date range + weekly defaults + existing exceptions
-    only — never the full per-day expansion (30+ lines). Rendering all days
-    for a month is exactly the token-budget mistake that broke /ask once
-    already; an action only ever needs the shape, not the whole calendar."""
-    return schedule_render.load_schedule()
+    """Both loaded months (current calendar month + next) as flat schedule
+    dicts, keyed "current"/"next" — the agent resolves a request's date to
+    whichever one contains it. Each carries only its date range, weekly
+    defaults, and exceptions, never the full per-day expansion (30+ lines);
+    rendering all days for a month is exactly the token-budget mistake that
+    broke /ask once already.
+
+    Read-only, matching this module's contract: if a month isn't on disk
+    yet, a default is computed in memory for context purposes only (never
+    saved here) — it's created for real the next time anyone opens the
+    hours tab (GET /api/schedule) or the app starts."""
+    book = schedule_render.load_book()
+    today = datetime.date.today()
+    out = {}
+    for label, offset in (("current", 0), ("next", 1)):
+        month_num = today.month - 1 + offset
+        year = today.year + month_num // 12
+        month = month_num % 12 + 1
+        key = f"{year:04d}-{month:02d}"
+        existing = schedule_render.get_month(book, key)
+        out[label] = existing or schedule_render.default_schedule_for_month(year, month)
+    return out
+
+
+def _render_one_month(title, month):
+    lines = [
+        f'{title} — {month["hebrew_month"]} {month["year"]} ({month["start_date"]} עד {month["end_date"]}):',
+        "  ברירות מחדל שבועיות:",
+    ]
+    for wd_str, hours in sorted(month.get("weekly_defaults", {}).items(), key=lambda kv: int(kv[0])):
+        name = bot_core._HEBREW_WEEKDAYS.get(int(wd_str), wd_str)
+        lines.append(f'    {name}: בריכה {hours.get("pool", "—")} · חדר כושר {hours.get("gym", "—")}')
+    exceptions = month.get("exceptions", {})
+    if exceptions:
+        lines.append("  חריגות קיימות:")
+        for date, exc in sorted(exceptions.items()):
+            if exc.get("closed"):
+                lines.append(f'    {date}: סגור')
+            else:
+                lines.append(
+                    f'    {date}: בריכה {exc.get("pool") or "ברירת מחדל"} · חדר כושר {exc.get("gym") or "ברירת מחדל"}'
+                )
+    return "\n".join(lines)
 
 
 def render_schedule_lines(summary):
-    if summary is None:
-        return "(אין לוח זמנים טעון החודש)"
-    lines = [
-        f'חודש: {summary["hebrew_month"]} {summary["year"]}',
-        f'טווח: {summary["start_date"]} עד {summary["end_date"]}',
-        "ברירות מחדל שבועיות:",
-    ]
-    for wd_str, hours in sorted(summary.get("weekly_defaults", {}).items(), key=lambda kv: int(kv[0])):
-        name = bot_core._HEBREW_WEEKDAYS.get(int(wd_str), wd_str)
-        lines.append(f'  {name}: בריכה {hours.get("pool", "—")} · חדר כושר {hours.get("gym", "—")}')
-    exceptions = summary.get("exceptions", {})
-    if exceptions:
-        lines.append("חריגות קיימות:")
-        for date, exc in sorted(exceptions.items()):
-            if exc.get("closed"):
-                lines.append(f'  {date}: סגור' + (f' — {exc["note"]}' if exc.get("note") else ""))
-            else:
-                lines.append(
-                    f'  {date}: בריכה {exc.get("pool", "ברירת מחדל")} · חדר כושר {exc.get("gym", "ברירת מחדל")}'
-                    + (f' — {exc["note"]}' if exc.get("note") else "")
-                )
-    return "\n".join(lines)
+    if not summary or not (summary.get("current") or summary.get("next")):
+        return "(אין לוח זמנים טעון)"
+    parts = []
+    if summary.get("current"):
+        parts.append(_render_one_month("החודש הנוכחי", summary["current"]))
+    if summary.get("next"):
+        parts.append(_render_one_month("החודש הבא", summary["next"]))
+    return "\n\n".join(parts)
 
 
 # ---------- Shortlisting (deterministic, no extra model call) ----------
