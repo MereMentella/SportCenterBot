@@ -4,9 +4,14 @@
 // palette (primary, success, danger, borders — see index.css @theme)
 // — reserved so "this is a proposal, not yet real" reads at a
 // glance and never collides with the existing open/handled status pills.
-export const SUGGESTION_COLOR = '#7C5CFC'
-export const SUGGESTION_BG = '#F3F0FF'
-export const SUGGESTION_BORDER = '#C9BBFF'
+// Aliases onto the CSS tokens (index.css @theme) rather than a second copy
+// of the hex values — this used to duplicate --color-suggestion/-bg/-border
+// as raw JS literals, two sources of truth for the same three colors.
+import Icon from './ui/Icon'
+
+export const SUGGESTION_COLOR = 'var(--color-suggestion)'
+export const SUGGESTION_BG = 'var(--color-suggestion-bg)'
+export const SUGGESTION_BORDER = 'var(--color-suggestion-border)'
 
 export function SuggestionDiff({ before, after }) {
   return (
@@ -22,7 +27,12 @@ export default function SuggestionControls({ warnings, destructive, status, erro
     return <div className="mt-2 text-2xs font-bold text-danger">שגיאה: {error}</div>
   }
   if (status === 'applied') {
-    return <div className="mt-2 text-2xs font-bold text-success">✓ עודכן</div>
+    return (
+      <div className="mt-2 flex items-center gap-1 text-2xs font-bold text-success">
+        <Icon name="check" className="h-3.5 w-3.5" />
+        עודכן
+      </div>
+    )
   }
 
   const busy = status === 'applying'
@@ -31,7 +41,10 @@ export default function SuggestionControls({ warnings, destructive, status, erro
       {warnings?.length > 0 && (
         <div className="flex flex-col gap-0.5">
           {warnings.map((w, i) => (
-            <div key={i} className="text-2xs font-semibold text-warning">⚠ {w}</div>
+            <div key={i} className="flex items-start gap-1 text-2xs font-semibold text-warning">
+              <Icon name="warning" className="mt-px h-3.5 w-3.5" />
+              <span>{w}</span>
+            </div>
           ))}
         </div>
       )}

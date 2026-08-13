@@ -4,6 +4,8 @@ import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
 import SchedulePrintSheet from '../SchedulePrintSheet'
 import { resolveDay, serializeEntries, parseEntries, todayIsoLocal } from '../../scheduleUtils'
+import Icon from '../ui/Icon'
+import Button from '../ui/Button'
 
 const HEBREW_WEEKDAYS = { 0: 'ראשון', 1: 'שני', 2: 'שלישי', 3: 'רביעי', 4: 'חמישי', 5: 'שישי', 6: 'שבת' }
 
@@ -246,19 +248,18 @@ export default function MonthlyHours() {
           טבלת שעות חודשית — {schedule.hebrew_month} {schedule.year}
         </h1>
         <div className="flex items-center gap-2">
-          {saveMsg && <span className="text-sm font-bold text-success">✓ {saveMsg}</span>}
-          <button
-            onClick={() => setPrinting(true)}
-            className="rounded-lg bg-ink px-3.5 py-2 text-sm font-bold text-white hover:opacity-90"
-          >
+          {saveMsg && (
+            <span className="flex items-center gap-1 text-sm font-bold text-success">
+              <Icon name="check" className="h-4 w-4" />
+              {saveMsg}
+            </span>
+          )}
+          <Button size="md" variant="dark" icon="printer" onClick={() => setPrinting(true)}>
             הדפסה / PDF
-          </button>
-          <button
-            onClick={handlePublish}
-            className="rounded-lg bg-primary px-3.5 py-2 text-sm font-bold text-ink hover:bg-primary-hover"
-          >
+          </Button>
+          <Button size="md" variant="primary" onClick={handlePublish}>
             פרסם ועדכן את הבוט
-          </button>
+          </Button>
         </div>
       </div>
       <p className="m-0 mb-3 text-base text-ink-muted">
@@ -266,9 +267,10 @@ export default function MonthlyHours() {
       </p>
 
       {!monthIsPublished && (
-        <div className="mb-5 rounded-lg border border-border bg-surface px-4 py-2.5 text-sm font-bold text-warning">
-          ⚠ החודש הזה עדיין לא פורסם אצל הבוט — הוא טיוטה בלבד עד "פרסם".
-          {monthIsCurrent && ' זהו החודש הנוכחי.'}
+        <div className="mb-5 flex items-start gap-2 rounded-lg border border-warning-border bg-warning-bg px-4 py-2.5 text-sm font-bold text-warning">
+          <Icon name="warning" className="mt-0.5 h-4 w-4" />
+          <span>החודש הזה עדיין לא פורסם אצל הבוט — הוא טיוטה בלבד עד "פרסם".
+          {monthIsCurrent && ' זהו החודש הנוכחי.'}</span>
         </div>
       )}
 
@@ -306,7 +308,7 @@ export default function MonthlyHours() {
             >
               <div className={`tabular-nums ${isToday ? 'font-extrabold text-ink' : 'font-semibold'}`}>
                 {d.getDate()}.{d.getMonth() + 1}
-                {isToday && <span className="mr-1.5 rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-ink">היום</span>}
+                {isToday && <span className="mr-1.5 rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-white">היום</span>}
               </div>
               <div className={isToday ? 'font-bold text-ink' : 'text-ink-subtle'}>{HEBREW_WEEKDAYS[weekday]}</div>
               <div>

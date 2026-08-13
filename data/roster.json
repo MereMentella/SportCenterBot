@@ -41,7 +41,7 @@
       "id": "w_noya",
       "name": "נויה",
       "active": true,
-      "general_notes": ""
+      "general_notes": "יכולה בדיוק כמו איתי"
     },
     {
       "id": "w_yuval",
@@ -273,7 +273,85 @@
       "weekly_notes": {
         "w_natan": ""
       },
-      "assignments": {},
+      "assignments": {
+        "w_natan": {
+          "2026-08-09": {
+            "slot": "morning"
+          },
+          "2026-08-10": {
+            "slot": "morning"
+          },
+          "2026-08-11": {
+            "slot": "morning"
+          },
+          "2026-08-12": {
+            "slot": "morning"
+          },
+          "2026-08-13": {
+            "slot": "morning"
+          }
+        },
+        "w_vadim": {
+          "2026-08-14": {
+            "slot": "morning"
+          }
+        },
+        "w_menashe": {
+          "2026-08-13": {
+            "slot": "mid"
+          }
+        },
+        "w_ariel": {
+          "2026-08-11": {
+            "slot": "mid"
+          }
+        },
+        "w_andrea": {
+          "2026-08-10": {
+            "slot": "mid"
+          }
+        },
+        "w_dvir": {},
+        "w_noya": {
+          "2026-08-10": {
+            "slot": "evening"
+          },
+          "2026-08-12": {
+            "slot": "evening"
+          }
+        },
+        "w_yuval": {
+          "2026-08-14": {
+            "slot": "mid"
+          }
+        },
+        "w_noam": {
+          "2026-08-13": {
+            "slot": "evening"
+          }
+        },
+        "w_alon": {
+          "2026-08-09": {
+            "slot": "mid"
+          },
+          "2026-08-15": {
+            "slot": "mid"
+          }
+        },
+        "w_maya": {
+          "2026-08-12": {
+            "slot": "mid"
+          }
+        },
+        "w_itay": {
+          "2026-08-09": {
+            "slot": "evening"
+          },
+          "2026-08-11": {
+            "slot": "evening"
+          }
+        }
+      },
       "solver_notes": [],
       "unfilled": [],
       "conflicts": []
@@ -298,5 +376,6 @@
       "unfilled": [],
       "conflicts": []
     }
-  }
+  },
+  "general_instructions": []
 }

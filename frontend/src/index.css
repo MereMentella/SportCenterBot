@@ -1,55 +1,87 @@
-@import url("https://fonts.googleapis.com/css2?family=Assistant:wght@400;500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Assistant:wght@300;400;500;600;700;800&display=swap");
 @import "tailwindcss";
 
 /*
- * Design tokens for the L3 staff dashboard. Mirrors the palette that was
- * already live across the components (hardcoded hex literals) — this block
- * is the source of truth going forward; components consume it via
- * Tailwind's generated utilities (bg-ink, text-primary, border-border,
- * etc.) instead of arbitrary-value hex classes.
+ * Design tokens for the L3 staff dashboard — premium pass, 2026-08-13.
+ * Replaces the original single-prompt palette (all-blue text hierarchy,
+ * bright cyan primary, one near-invisible shadow, no radius/motion tokens).
+ * Components consume this via Tailwind's generated utilities (bg-ink,
+ * text-primary, border-border, shadow-card, etc.) — retuning a value here
+ * cascades app-wide with no per-component edit needed, which is most of
+ * this pass's leverage.
  */
 @theme {
-  /* Ink — navy text/chrome, darkest to faintest */
-  --color-ink: #033555;
-  --color-ink-muted: #3e87b7;
-  --color-ink-subtle: #5b7b8f;
-  --color-ink-faint: #8fb7d6;
+  /* Ink — a real neutral ramp, not four shades of blue. The old ramp was
+     saturated blue at every step (#3e87b7 etc.), which is why body copy
+     and labels all read faintly like links. This one is cool slate,
+     genuinely neutral, borrowed from the same family professional SaaS
+     dashboards use (Linear/Stripe-adjacent) rather than tinted. */
+  --color-ink: #101828;
+  --color-ink-muted: #475467;
+  --color-ink-subtle: #667085;
+  --color-ink-faint: #98a2b3;
+  --color-ink-hover: #1d2939;
 
-  /* Primary — the de-facto action color across the app */
-  --color-primary: #21c2f8;
-  --color-primary-hover: #0fb3ea;
+  /* Primary — deep indigo-blue, in the same family as the club's own logo
+     mark (#405aa4) but pulled darker/quieter than the original bright
+     cyan (#21c2f8), which matched nothing the client owns and read as a
+     generic AI-generated accent. Dark enough that white text on it clears
+     WCAG AA with room (~8:1) — every bg-primary button now uses white
+     text uniformly (the old app mixed text-ink/text-white unpredictably,
+     and text-white on the old cyan measured ~2.07:1, a hard failure). */
+  --color-primary: #2f4b99;
+  --color-primary-hover: #24397a;
+  --color-primary-active: #1c2d61;
+  /* Lighter tint for use ON the dark sidebar (--color-ink as a fill reads
+     near-black; the base primary is too dark to read against it) — same
+     hue, adjusted per surface rather than reusing the on-white value. */
+  --color-primary-tint: #7188d6;
+  --color-primary-subtle: #eef1fb;
+  --color-primary-subtle-border: #c9d3f0;
 
-  /* Surfaces & borders — collapsed from four near-identical tints to two */
-  --color-surface: #f5fafe;
-  --color-surface-raised: #fbfdff;
-  --color-border: #dfebfa;
-  --color-border-subtle: #f0f6fb;
+  /* Surfaces & borders — real elevation. The page background is a hair off
+     white (surface) so raised cards (surface-raised, true white + shadow)
+     actually pop instead of every layer being flat #fff-on-#fff. */
+  --color-surface: #f8fafc;
+  --color-surface-sunken: #eef1f5;
+  --color-surface-raised: #ffffff;
+  --color-border: #e2e8f0;
+  --color-border-subtle: #edf1f5;
 
-  /* Success — collapsed from three greens used for the same "saved/handled" idea */
-  --color-success: #1b7a43;
-  --color-success-bg: #e7f9ee;
-  --color-success-hover: #219653;
+  /* Success */
+  --color-success: #15803d;
+  --color-success-bg: #ecfdf3;
+  --color-success-border: #a6e9c3;
+  --color-success-hover: #12692f;
 
-  /* Danger */
-  --color-danger: #c6431e;
-  --color-danger-bg: #fdede9;
-  --color-danger-border: #f5d6cc;
-  --color-danger-hover: #a8371a;
+  /* Danger — muted a step down from the original #c6431e; full saturation
+     is reserved for the committed-destruction moment (see the delete pill
+     hover state), not for anything sitting idle on screen. */
+  --color-danger: #b6452b;
+  --color-danger-bg: #fbeee9;
+  --color-danger-border: #eeccbf;
+  --color-danger-hover: #9c3a23;
 
-  /* Warning — dark-amber text for inline agent-warning copy */
-  --color-warning: #8a5b1f;
+  /* Warning — was a single token before, producing three different
+     ad-hoc warning treatments across the app (Shifts.jsx, MonthlyHours.jsx).
+     Complete family now, same shape as success/danger. */
+  --color-warning: #92671f;
+  --color-warning-bg: #fdf6e8;
+  --color-warning-border: #f0ddb0;
 
-  /* Ink hover — dark-navy CTA hover (e.g. the composer send button) */
-  --color-ink-hover: #0a4a70;
+  /* Sidebar — the rail now shares --color-ink as its fill (a near-black
+     slate, not a bright navy), so this token is only the idle label color
+     against it. */
+  --color-sidebar-text: #b6bfcc;
 
-  /* Sidebar — light-on-dark text/label color for the navy sidebar rail */
-  --color-sidebar-text: #c7ddee;
-
-  /* Small categorical accent set — nav/brand dots, one per section, no
-     other semantic meaning. Blue/green reuse primary/success. */
-  --color-accent-red: #e4572e;
-  --color-accent-orange: #f2994a;
-  --color-accent-yellow: #f2c94c;
+  /* Small categorical accent set — nav dots, one per section, no other
+     semantic meaning. Retuned to sit quietly against the near-black
+     sidebar rather than the old saturated poster-paint red/orange/yellow.
+     Slated to be replaced by the real icon set (Phase 3); kept alive here
+     in the meantime since data/dashboardData.js still references them. */
+  --color-accent-red: #d97757;
+  --color-accent-orange: #e0a458;
+  --color-accent-yellow: #d9c25e;
 
   /* Print sheet only — fixed to match the real printed monthly-hours PDF's
      five color bands and true-black chrome; independent of the app's
@@ -70,27 +102,70 @@
    * Suggestion violet — RESERVED for the AI agent's proposal UI only.
    * Violet is used nowhere else in this app's palette, so "this is a
    * proposal, not yet real" reads at a glance the moment it appears
-   * anywhere on screen. Do not reuse these for anything else.
+   * anywhere on screen. Do not reuse these for anything else. This is also
+   * now the single source of truth — SuggestionControls.jsx previously
+   * duplicated these three as raw JS hex literals; it now imports the
+   * values below instead.
    */
   --color-suggestion: #7c5cfc;
   --color-suggestion-bg: #f3f0ff;
   --color-suggestion-border: #c9bbff;
 
-  /* Type scale — collapses the half-pixel arbitrary sizes that had
-     accumulated (10.5/11/11.5/12/12.5/13/13.5/14.5/15px) into six steps. */
+  /* "Edited, not yet published" — the third truth-state, alongside live
+     (default ink) and proposed (suggestion violet above). Amber rather
+     than warning's own amber-brown, so a dirty row reads distinctly from
+     an inline warning message. */
+  --color-dirty: #b7791f;
+  --color-dirty-bg: #fdf6e8;
+  --color-dirty-border: #f0ddb0;
+
+  /* Radius scale — replaces the undeclared rounded-[10px] magic number
+     (3 call sites) and the inline borderRadius:10 override that used to
+     live on KnowledgeBase.jsx's suggestion-outlined card. */
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+
+  /* Shadow — a real elevation ramp. The old app had exactly one card
+     shadow at 4% alpha (functionally invisible) and one modal shadow;
+     everything read as flat outlined boxes with no depth. */
+  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
+  --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04);
+  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08), 0 2px 4px rgba(16, 24, 40, 0.04);
+  --shadow-lg: 0 12px 28px rgba(16, 24, 40, 0.14), 0 4px 8px rgba(16, 24, 40, 0.06);
+  --shadow-focus: 0 0 0 4px rgba(47, 75, 153, 0.14);
+
+  /* Motion — the easing curve already lived, hardcoded, inside
+     useSortable.js. Promoted here so the rest of the app can match the
+     drag engine's own feel instead of drifting (180ms ease-out here,
+     duration-150 there, as it was). */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 260ms;
+
+  /* Type scale — the old scale jumped 16px straight to 24px with nothing
+     between, and text-base was redefined down to 14px with no larger
+     "display" step for real headings. Extended, not replaced. */
   --text-2xs: 11px;
   --text-xs: 12px;
   --text-sm: 13px;
   --text-base: 14px;
   --text-lg: 16px;
+  --text-xl: 19px;
   --text-2xl: 24px;
+  --text-3xl: 30px;
 
   --font-sans: "Assistant", system-ui, sans-serif;
 }
 
 body {
   margin: 0;
-  font-family: "Assistant", system-ui, sans-serif;
+  font-family: var(--font-sans);
+  font-feature-settings: "tnum" 1, "lnum" 1;
+  -webkit-font-smoothing: antialiased;
 }
 
 #root {
@@ -98,11 +173,15 @@ body {
 }
 
 /*
- * Default focus-visible ring for every interactive element. Specific
- * components (e.g. SuggestionControls' approve/reject buttons) override
- * this with their own focus-visible:outline-* utility, which wins on
- * specificity — this rule is only the fallback for everything else.
+ * Tabular figures everywhere a number appears in a column — hours, prices,
+ * shift times, dates. This is a numbers-dense staff tool; without this,
+ * proportional digit widths make every table look like it's wobbling.
+ * Opt OUT on sites that need proportional Hebrew text width instead.
  */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 @keyframes suggestion-in {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: translateY(0); }
@@ -113,6 +192,37 @@ body {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes dirty-mark-in {
+  from { opacity: 0; transform: scaleY(0); }
+  to { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes dialog-scrim-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-panel-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes chip-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes typing-dot {
+  0%, 60%, 100% { opacity: 0.25; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-3px); }
+}
+
+/*
+ * Default focus-visible ring for every interactive element. Specific
+ * components (e.g. SuggestionControls' approve/reject buttons) override
+ * this with their own focus-visible:outline-* utility, which wins on
+ * specificity — this rule is only the fallback for everything else.
+ */
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
@@ -121,4 +231,32 @@ a:focus-visible,
 [tabindex]:not([tabindex="-1"]):focus-visible {
   outline: 2px solid var(--color-primary);
   outline-offset: 2px;
+}
+
+/*
+ * The single highest-leverage cheap upgrade in the whole pass: NOTHING in
+ * the old app transitioned on hover — every bg-* snapped instantly, which
+ * is one of the clearest "static, vibe-coded" tells. This gives every
+ * button/link/interactive control a quiet default motion without having
+ * to touch each call site; anything that wants a different feel (the drag
+ * engine, which writes its own transitions imperatively every frame) is
+ * unaffected because it sets its own inline transition per element.
+ */
+button,
+a,
+[role="button"] {
+  transition: background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    box-shadow var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard),
+    opacity var(--duration-fast) var(--ease-standard);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
 }

@@ -48,6 +48,7 @@ import bot_core
 import drive_sync
 import kb_render
 import notices_render
+import roster_render
 import schedule_render
 import sheets_write
 
@@ -70,7 +71,10 @@ _ROUTER_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספ
 {{"action": "assistant_qa"}}
 חשוב: הבחן/י בין בקשה לבצע פעולה ("תפרסם", "תעדכן", "תבטל") לבין שאלה עליה ("האם פורסם?", "מה המצב?", "האם יש..."). ניסוח בלשון שאלה על מצב קיים הוא תמיד assistant_qa, גם אם קיימת פעולה בעלת שם דומה — לעולם אל תבחר/י פעולה שמבצעת שינוי בתגובה לשאלה.
 
-אם אף פעולה לא מתאימה בבירור ואינה שאלה/בקשת עזרה כאמור (בקשה מעורפלת לגמרי, או לא קשורה למערכת בכלל), השב/י:
+אם ההודעה היא בקשת עצה או רעיונות לגבי החלטת שיבוץ משמרות — לא בקשה לבצע שינוי קונקרטי, ולא שאלה על מצב קיים, אלא התלבטות או בעיה שהמנהל/ת רוצה עזרה לחשוב עליה (למשל "לא בטוח/ה איך לשבץ את השבוע הזה", "יש התנגשות בזמינות, מה כדאי לעשות", "יש רעיון למי לשים ביום שישי?"), השב/י:
+{{"action": "roster_advice"}}
+
+אם אף פעולה לא מתאימה בבירור ואינה שאלה/בקשת עזרה/בקשת עצה כאמור (בקשה מעורפלת לגמרי, או לא קשורה למערכת בכלל), השב/י:
 {{"action": "unsupported", "reason": "<הסבר קצר בעברית>"}}
 
 אחרת השב/י:
@@ -87,17 +91,17 @@ _PARAMS_PROMPT = """חבר/ת צוות הקליד/ה: "{staff_message}"
 
 {glossary}
 
-זיהית שזו בקשת "{action_id}" ({action_description}). המידע האמיתי והעדכני הרלוונטי:
+{conversation_block}זיהית שזו בקשת "{action_id}" ({action_description}). המידע האמיתי והעדכני הרלוונטי:
 
 {context_block}
 
-{carried_block}מלא/י את השדות הבאים כ-JSON יחיד, בהתבסס אך ורק על המידע האמיתי למעלה (בחר/י אינדקסים רק מהרשימה שהוצגה, לעולם אל תמציא/י אינדקס):
+{carried_block}מלא/י את השדות הבאים כ-JSON יחיד, בהתבסס אך ורק על המידע האמיתי למעלה (בחר/י אינדקסים רק מהרשימה שהוצגה, לעולם אל תמציא/י אינדקס). שעה/טווח שעות שנכתב בקיצור (למשל "8-15" או "8 עד 15") — נרמל/י לפורמט HH:MM-HH:MM (כאן: "08:00-15:00"), אל תדחה/י אותו כלא מובן:
 
 {fields_block}
 
 השב/י אך ורק ב-JSON עם השדות למעלה (בדיוק באותם שמות), ללא הסבר נוסף.
 
-אם לא ניתן למלא שדה שהבקשה נסובה סביבו בביטחון, ואי אפשר להסיק אותו מהמידע הקיים (למשל התבקש שינוי שעות אך לא צוינו שעות חדשות), אל תמלא/י ערך משלך — השב/י:
+אם לא ניתן למלא שדה שהבקשה נסובה סביבו בביטחון — קודם בדוק/י אם הוא כבר הוזכר בשיחה למעלה (למשל מתקן/תאריך/שעה שנקבעו בהצעה קודמת באותה שיחה); רק אם הוא באמת לא ניתן להסקה משם וגם לא מהמידע הקיים, אל תמלא/י ערך משלך — השב/י:
 {{"action": "clarify", "question": "<שאלה קצרה וממוקדת בעברית, שאלה אחת בלבד>", "known": {{<שדות שכן ידועים בוודאות, אם יש>}}}}
 
 אם ההודעה הנוכחית זונחת או מבטלת את הבקשה כולה (למשל "עזוב", "תשכח מזה", "לא משנה", "לא צריך יותר"), השב/י בדיוק:
@@ -108,6 +112,7 @@ _PARAMS_PROMPT = """חבר/ת צוות הקליד/ה: "{staff_message}"
 
 _CANCEL_ACTION_ID = "cancel_pending"
 _ASK_ACTION_ID = "assistant_qa"
+_ROSTER_ADVICE_ACTION_ID = "roster_advice"
 
 # Fixed facts about how this system actually behaves — the model must
 # answer troubleshooting/explanation questions grounded in these, not in
@@ -133,6 +138,27 @@ _ANSWER_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספ
 {how_it_works}
 
 ענה/י בעברית, ישיר וברור, בהתבסס אך ורק על העובדות למעלה. אם משהו לא ידוע לך מהעובדות (למשל האם תהליך מסוים באמת רץ כרגע, או סיבה לתקלה שאין לך גישה אליה), אמור/י זאת במפורש והפנה/י למה שכדאי לבדוק — לעולם אל תנחש/י סיבה. אם השאלה בעצם מבקשת שינוי נתון קונקרטי, הפנה/י את הצוות לנסח זאת כבקשת שינוי רגילה (למשל "עדכן שעות..."). השב/י אך ורק ב-JSON יחיד:
+{{"answer": "<התשובה בעברית>"}}"""
+
+# Deliberately NOT the same shape as _ANSWER_PROMPT above: assistant_qa is
+# contracted to state only known facts and decline rather than guess —
+# brainstorming is the opposite instruction, so it gets its own prompt
+# rather than a branch bolted onto that one. Also includes recent turn
+# history (assistant_qa doesn't) since "like a regular chatbot" implies
+# follow-ups, which a cold-start prompt handles badly.
+_ROSTER_ADVICE_PROMPT = """את/ה עוזר/ת AI לצוות הקבלה במרכז ספורט בישראל, ומסייע/ת למנהל/ת בהחלטות שיבוץ משמרות. חבר/ת צוות כתב/ה:
+
+"{staff_message}"
+
+היום: {today}
+
+{glossary}
+
+{recent_turns}נתוני המשמרות האמיתיים והעדכניים:
+
+{roster_block}
+
+תפקידך: להציע פתרונות או כיוונים מעשיים, מבוססים על הנתונים למעלה — לא רק לתאר עובדות, ולא להימנע מלהביע דעה. אם חסר מידע להצעה בטוחה, ציין/י זאת אך עדיין הצע/י כיוון סביר על סמך מה שכן ידוע. אין לך יכולת לבצע שינוי בפועל בשיבוץ — אם הפתרון שהצעת דורש שינוי אמיתי, הפנה/י את הצוות לנסח אותו כבקשת שינוי רגילה (למשל "תעדכן ש..."). השב/י אך ורק ב-JSON יחיד:
 {{"answer": "<התשובה בעברית>"}}"""
 
 
@@ -189,6 +215,20 @@ def _render_system_status():
             lines.append(f'סנכרון אחרון מול Drive (לפי חותמת הקובץ): {mtime.strftime("%d.%m.%Y %H:%M")}.')
     except Exception:
         pass
+    try:
+        # Status facts only, not per-day assignments — that level of detail
+        # is roster_advice's job (_render_roster_advice_context below), and
+        # putting it here too would blur the split between "state a fact"
+        # and "help decide something" that keeping these as separate router
+        # buckets exists to preserve.
+        roster = roster_render.load_roster()
+        if roster:
+            active = sum(1 for w in roster["workers"] if w.get("active", True))
+            rule_count = len(roster.get("general_instructions") or [])
+            gi = f"{rule_count} הנחיות כלליות מוגדרות" if rule_count else "אין הנחיות כלליות"
+            lines.append(f'משמרות קבלה: {active} עובדים פעילים מתוך {len(roster["workers"])}. {gi}.')
+    except Exception:
+        pass
     return "מצב נוכחי (עובדתי, נכון לרגע זה):\n" + ("\n".join(lines) if lines else "(לא זמין מידע נוסף כרגע)")
 
 
@@ -210,6 +250,68 @@ def _answer_question(session, session_id, staff_message, today):
     return {"action": "answer", "answer": answer, "session_id": session_id}
 
 
+def _render_recent_turns(session):
+    """Just the turn history, no last_proposal — used by roster_advice so a
+    follow-up reads as a continuation of the conversation, without pulling
+    in last_proposal machinery that's about a different kind of task (a
+    structured edit, not advice)."""
+    if session is None or not session["turns"]:
+        return ""
+    lines = ["שיחה קודמת (מהישנה לחדשה):"]
+    for t in session["turns"]:
+        lines.append(f'  - צוות: "{t["staff"]}" -> {t["outcome"]}')
+    return "\n".join(lines) + "\n\n"
+
+
+def _render_roster_advice_context():
+    """Grounding for roster_advice — real roster data, not the fixed status
+    block assistant_qa uses. Bounded to the current + next week via
+    render_week_text(), the same two weeks the roster UI itself lets a
+    manager touch (see Shifts.jsx's minSunday/maxSunday) — matches this
+    module's own concern about oversized prompts (see module docstring)."""
+    roster = roster_render.load_roster()
+    if roster is None:
+        return "אין טבלת משמרות טעונה."
+
+    today = datetime.date.today()
+    this_sunday = roster_render.sunday_of(today).isoformat()
+    next_sunday = roster_render.sunday_of(today + datetime.timedelta(days=7)).isoformat()
+
+    lines = []
+    rules = roster.get("general_instructions") or []
+    if rules:
+        lines.append("הנחיות כלליות:")
+        lines.extend(f"- {r}" for r in rules)
+    for w in roster["workers"]:
+        if w.get("active", True) and w.get("general_notes"):
+            lines.append(f"- {w['name']}: {w['general_notes']}")
+    lines.append(roster_render.render_week_text(roster, this_sunday))
+    lines.append(roster_render.render_week_text(roster, next_sunday))
+    return "\n".join(lines)
+
+
+def _advise_roster(session, session_id, staff_message, today):
+    """The roster_advice path — a scheduling dilemma or a request for
+    suggestions, not a data change and not a status question. Grounded in
+    real roster data (_render_roster_advice_context), not the fixed status
+    block, and includes recent turn history so a follow-up reads as a
+    continuation. Never touches open_task/last_proposal — same as
+    _answer_question, answering doesn't start or continue a structured
+    task."""
+    prompt = _ROSTER_ADVICE_PROMPT.format(
+        staff_message=staff_message, today=today, glossary=_GLOSSARY,
+        recent_turns=_render_recent_turns(session),
+        roster_block=_render_roster_advice_context(),
+    )
+    try:
+        result = _parse_json_object(bot_core.judge_json(prompt))
+        answer = result.get("answer") or "לא הצלחתי לנסח תשובה. אפשר לנסח את השאלה מחדש?"
+    except (ValueError, TypeError):
+        answer = "לא הצלחתי לענות כרגע. נסה שוב."
+    _record_turn(session, staff_message, f"advice: {answer[:80]}")
+    return {"action": "answer", "answer": answer, "session_id": session_id}
+
+
 _PENDING = {}
 _PENDING_TTL_SECONDS = 900
 _PENDING_MAX = 50
@@ -223,7 +325,7 @@ _SESSION_TTL_SECONDS = 3600
 _SESSION_MAX = 100
 _SESSION_TURNS_KEPT = 3
 
-_STATUS_HE = {"pending": "ממתינה לאישור", "rejected": "נדחתה", "cancelled": "בוטלה"}
+_STATUS_HE = {"pending": "ממתינה לאישור", "rejected": "נדחתה", "cancelled": "בוטלה", "applied": "בוצעה"}
 
 
 def _today_str():
@@ -326,14 +428,36 @@ def _set_last_proposal(session, action_id, label, resolved, before, after, statu
 
 
 def _clear_task(session_id):
-    """Ends the current task: applied changes land, so the next message must
-    route clean with no memory of what just happened. Called on apply, and
-    explicitly via reset()."""
+    """Full wipe — for reset() only ("start over" should genuinely forget
+    everything). apply() uses _complete_task below instead: an approved
+    change landing is not a reason to forget the conversation that led to
+    it, and erasing turns here is what let a real follow-up ("add that to
+    the schedule too") arrive at a cold session with no memory of the pool,
+    the date, or the hours just established two messages earlier."""
     session = _SESSIONS.get(session_id)
     if session is not None:
         session["last_proposal"] = None
         session["open_task"] = None
         session["turns"] = []
+        session["updated_at"] = time.time()
+
+
+def _complete_task(session_id):
+    """Ends the current task on a successful apply — clears open_task (there
+    is none once applied) and marks last_proposal "applied" rather than
+    discarding it, but deliberately keeps turns. A follow-up referencing
+    what was just done (a different action, so _render_carried's
+    refines_previous path doesn't cover it) still needs _render_conversation
+    to see it. refines_previous itself stays safe: the router is shown the
+    proposal's status is "applied", not "pending", and only re-triggers
+    the same action when the model explicitly says so — an unrelated next
+    message isn't silently reinterpreted as a correction to something
+    already done."""
+    session = _SESSIONS.get(session_id)
+    if session is not None:
+        if session["last_proposal"]:
+            session["last_proposal"]["status"] = "applied"
+        session["open_task"] = None
         session["updated_at"] = time.time()
 
 
@@ -390,6 +514,33 @@ def _render_memory(session):
                 'אם הבקשה הנוכחית מבטלת את ההצעה הממתינה (למשל "לא, בטל את זה", '
                 f'"עזוב", "תשכח מזה"), החזר/י בדיוק: {{"action": "{_CANCEL_ACTION_ID}"}}'
             )
+    if not lines:
+        return ""
+    return "\n".join(lines) + "\n\n"
+
+
+def _render_conversation(session):
+    """Facts-only counterpart to _render_memory, for the PARAMS stage
+    (stage B) rather than the router. Deliberately not a reuse of
+    _render_memory: that block carries router-only directives
+    (refines_previous, cancel_pending) that make no sense once an action is
+    already chosen and would just confuse a params-filling call. This is
+    what lets "add that to the schedule too" resolve the facility/date/hours
+    from a notice proposed two turns earlier instead of asking again —
+    without this, propose()'s params call for a NEWLY routed action (one
+    that differs from last_proposal, so _render_carried's refines_previous
+    path doesn't apply) got no conversation context at all."""
+    if session is None:
+        return ""
+    lines = []
+    if session["turns"]:
+        lines.append("שיחה קודמת בסשן הזה (מהישנה לחדשה) — יכולה להכיל עובדות רלוונטיות שכבר נקבעו:")
+        for t in session["turns"]:
+            lines.append(f'  - צוות: "{t["staff"]}" -> {t["outcome"]}')
+    lp = session["last_proposal"]
+    if lp:
+        status_he = _STATUS_HE.get(lp["status"], lp["status"])
+        lines.append(f'הצעה אחרונה בשיחה: {lp["label"]} — לפני: {lp["before"]} — אחרי: {lp["after"]} — סטטוס: {status_he}')
     if not lines:
         return ""
     return "\n".join(lines) + "\n\n"
@@ -513,6 +664,7 @@ def _continue_open_task(session, session_id, staff_message, today, open_task):
         staff_message=combined_message,
         today=today,
         glossary=_GLOSSARY,
+        conversation_block=_render_conversation(session),
         action_id=action.id,
         action_description=action.description,
         context_block=action.render_context(ctx),
@@ -579,6 +731,9 @@ def propose(staff_message, session_id=None):
     if action_id == _ASK_ACTION_ID:
         return _answer_question(session, session_id, staff_message, today)
 
+    if action_id == _ROSTER_ADVICE_ACTION_ID:
+        return _advise_roster(session, session_id, staff_message, today)
+
     if action_id == "unsupported" or action_id not in agent_actions.ACTIONS:
         _record_turn(session, staff_message, f'unsupported: {routed.get("reason", "")}')
         return {**_unsupported(routed.get("reason")), "session_id": session_id}
@@ -596,6 +751,7 @@ def propose(staff_message, session_id=None):
         staff_message=staff_message,
         today=today,
         glossary=_GLOSSARY,
+        conversation_block=_render_conversation(session),
         action_id=action.id,
         action_description=action.description,
         context_block=action.render_context(ctx),
@@ -621,8 +777,10 @@ def apply(proposal_id, session_id=None):
     told in Hebrew: an expired/replayed id, or the action's own apply()
     refusing because the underlying data moved since propose().
 
-    Clears the session's task on success — the change landed, so the next
-    message is a new task and must route with no memory of this one."""
+    Marks the task complete on success (see _complete_task) — the change
+    landed, so there's no pending proposal or open question left, but the
+    conversation itself is kept: a follow-up referencing what was just done
+    ("add that to the schedule too") needs it."""
     _evict_expired()
     entry = _PENDING.pop(proposal_id, None)
     if entry is None:
@@ -631,7 +789,7 @@ def apply(proposal_id, session_id=None):
     action = agent_actions.ACTIONS[entry["action_id"]]
     result = action.apply(entry["resolved"])
     if session_id:
-        _clear_task(session_id)
+        _complete_task(session_id)
     return result, action.needs_rebuild
 
 

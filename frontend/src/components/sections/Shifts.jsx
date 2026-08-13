@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { getRoster, getRosterWeek, saveRosterWeek, saveRoster, generateRosterWeek } from '../../api'
 import { resolveCellText, weekDatesUTC, shiftWeek, todaySundayIso, HEBREW_WEEKDAYS_UTC } from '../../rosterUtils'
 import RosterPrintSheet from '../RosterPrintSheet'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
+import Button from '../ui/Button'
+import Dialog from '../ui/Dialog'
+import Switch from '../ui/Switch'
+import ConfirmButton from '../ui/ConfirmButton'
 
 function RosterCellSuggestion({ proposal, pending }) {
   const ref = useRef(null)
@@ -17,9 +20,40 @@ function RosterCellSuggestion({ proposal, pending }) {
   )
 }
 
-// Deliberately basic: a full UI/UX pass on this app happens after the
-// roster feature lands. This is the manual grid + notes editor, the AI
-// generate flow, and agent-swap anchoring on the same week state.
+// Same body as RosterCellSuggestion but no col-span-9 — that class only
+// makes sense inside the roster table's own CSS grid, and the rules list
+// below lives outside it. Used for both an edit/delete on an existing rule
+// (anchor kind "roster_rule") and a brand-new rule (below).
+function RuleSuggestion({ proposal, pending }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div ref={ref} className="mt-1.5 rounded-lg border px-3 py-2.5" style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}>
+      <div className="text-xs"><SuggestionDiff before={proposal.before} after={proposal.after} /></div>
+      <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+    </div>
+  )
+}
+
+// roster_rule_add has no existing row to attach to (anchor kind
+// "roster_rule_new") — dashed border, same shape as KB's NewItemSuggestion.
+function NewRuleSuggestion({ proposal, pending }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div
+      ref={ref}
+      className="mt-1.5 rounded-lg border border-dashed px-3 py-2.5"
+      style={{ background: SUGGESTION_BG, borderColor: SUGGESTION_BORDER }}
+    >
+      <div className="text-xs font-bold" style={{ color: 'var(--color-suggestion)' }}>{proposal.after}</div>
+      <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+    </div>
+  )
+}
+
+// This is the manual grid + notes editor, the AI generate flow, and
+// agent-swap anchoring on the same week state.
 
 // The AI (roster_parse.py) only ever turns notes into constraints or
 // clarifying questions — it never assigns anyone to anything. The actual
@@ -63,60 +97,39 @@ function QuestionsPanel({ questions, onSubmit, onCancel, submitting }) {
   )
 }
 
-function Switch({ checked, onChange, label }) {
-  return (
-    <label className="flex cursor-pointer items-center gap-2.5 text-sm text-ink">
-      <span
-        role="switch"
-        aria-checked={checked}
-        tabIndex={0}
-        onClick={() => onChange(!checked)}
-        onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onChange(!checked))}
-        className="relative inline-flex h-5.5 w-9.5 shrink-0 items-center rounded-full transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-        style={{ background: checked ? 'var(--color-danger)' : 'var(--color-border)' }}
-      >
-        <span
-          className="inline-block h-4 w-4 rounded-full bg-white shadow-[0_1px_2px_rgba(3,53,85,0.2)] transition-transform"
-          style={{ transform: checked ? 'translateX(-18px)' : 'translateX(-2px)' }}
-        />
-      </span>
-      {label}
-    </label>
-  )
-}
-
 function ClearWeekDialog({ onConfirm, onCancel, clearing }) {
   const [alsoNotes, setAlsoNotes] = useState(false)
 
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
-      <div className="w-full max-w-sm rounded-xl border border-border bg-white p-5 shadow-[0_8px_24px_rgba(3,53,85,0.18)]">
-        <div className="mb-1.5 text-base font-extrabold text-ink">לנקות את הטבלה?</div>
-        <p className="m-0 mb-4 text-sm text-ink-muted">
-          כל השיבוצים בשבוע זה יימחקו. אי אפשר לבטל את הפעולה.
-        </p>
-        <div className="mb-5 rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
-          <Switch checked={alsoNotes} onChange={setAlsoNotes} label="למחוק גם את ההערות לשבוע הזה" />
-        </div>
-        <div className="flex justify-end gap-2">
-          <button
-            onClick={onCancel}
-            disabled={clearing}
-            className="rounded-lg border border-border bg-white px-3.5 py-1.5 text-sm font-bold text-ink-subtle hover:bg-surface disabled:opacity-50"
-          >
+  return (
+    <Dialog
+      title="לנקות את הטבלה?"
+      description="כל השיבוצים בשבוע זה יימחקו. אי אפשר לבטל את הפעולה."
+      onCancel={onCancel}
+      footer={
+        <>
+          <Button size="md" variant="secondary" disabled={clearing} onClick={onCancel}>
             ביטול
-          </button>
-          <button
-            onClick={() => onConfirm(alsoNotes)}
+          </Button>
+          <Button
+            size="md"
+            variant="dangerSolid"
             disabled={clearing}
-            className="rounded-lg bg-danger px-3.5 py-1.5 text-sm font-bold text-white hover:bg-danger-hover disabled:opacity-50"
+            onClick={() => onConfirm(alsoNotes)}
           >
             {clearing ? 'מנקה…' : 'נקה טבלה'}
-          </button>
-        </div>
+          </Button>
+        </>
+      }
+    >
+      <div className="rounded-lg border border-border-subtle bg-surface px-3 py-2.5">
+        <Switch
+          tone="danger"
+          checked={alsoNotes}
+          onChange={setAlsoNotes}
+          label="למחוק גם את ההערות לשבוע הזה"
+        />
       </div>
-    </div>,
-    document.body
+    </Dialog>
   )
 }
 
@@ -145,6 +158,8 @@ export default function Shifts() {
   const [generateError, setGenerateError] = useState(null)
   const [clearDialogOpen, setClearDialogOpen] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [newRule, setNewRule] = useState('')
+  const [rulesSaving, setRulesSaving] = useState(false)
   const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
@@ -164,6 +179,11 @@ export default function Shifts() {
 
   const dates = weekDatesUTC(sunday)
   const activeWorkers = roster.workers.filter((w) => w.active)
+  // Defaulted here, not assumed present: a backend running older code
+  // serves a roster with no general_instructions at all, and reading
+  // .map/.length straight off undefined takes the whole screen down rather
+  // than degrading to an empty rules list.
+  const rules = roster.general_instructions ?? []
   // Bounded to exactly two weeks — this tool is for building the immediate
   // upcoming week's roster, done at most a week ahead. No open-ended
   // history browsing; if a manager wants past weeks kept, they export the
@@ -208,6 +228,40 @@ export default function Shifts() {
     const next = { ...week, weekly_notes: { ...week.weekly_notes, [workerId]: text } }
     updateWeek(next)
     return next
+  }
+
+  // Rules edit like the roster grid's cells do: onChange updates local
+  // state immediately (so typing feels normal), onBlur is what actually
+  // persists. Add/delete commit right away — there's no blur event to hang
+  // either of those off of.
+  async function persistRules(nextRules) {
+    setRulesSaving(true)
+    try {
+      const nextRoster = { ...roster, general_instructions: nextRules }
+      await saveRoster(nextRoster)
+      setRoster(nextRoster)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setRulesSaving(false)
+    }
+  }
+
+  function setRuleText(index, text) {
+    const next = [...rules]
+    next[index] = text
+    setRoster({ ...roster, general_instructions: next })
+  }
+
+  async function addRule() {
+    const text = newRule.trim()
+    if (!text) return
+    setNewRule('')
+    await persistRules([...rules, text])
+  }
+
+  async function deleteRule(index) {
+    await persistRules(rules.filter((_, i) => i !== index))
   }
 
   async function handleGenerate(answers) {
@@ -287,7 +341,7 @@ export default function Shifts() {
           <button
             disabled={generating}
             onClick={() => handleGenerate(null)}
-            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-ink hover:bg-primary-hover disabled:opacity-40"
+            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-white hover:bg-primary-hover disabled:opacity-40"
           >
             {generating ? 'משבץ…' : 'בקש מה-AI לשבץ'}
           </button>
@@ -409,6 +463,56 @@ export default function Shifts() {
           })}
         </div>
       </div>
+
+      <div className="mt-4 rounded-xl border border-border bg-white p-4">
+        <div className="mb-2.5 flex items-center justify-between">
+          <label className="text-2xs font-bold text-ink-subtle">הנחיות כלליות לשיבוץ</label>
+          {rulesSaving && <span className="text-2xs text-ink-subtle">שומר…</span>}
+        </div>
+        <div className="flex flex-col gap-2">
+          {rules.map((rule, i) => (
+            <div key={i}>
+              <div className="flex min-w-0 items-start gap-2">
+                <span className="mt-2 shrink-0 font-extrabold text-primary">·</span>
+                <textarea
+                  value={rule}
+                  onChange={(e) => setRuleText(i, e.target.value)}
+                  onBlur={() => persistRules(rules)}
+                  rows={1}
+                  className="min-h-9 min-w-0 flex-1 resize-y break-words rounded-lg border border-border bg-white px-2 py-1.5 text-sm focus-visible:border-primary"
+                />
+                <ConfirmButton onConfirm={() => deleteRule(i)} disabled={Boolean(proposal)} />
+              </div>
+              {proposal?.anchor?.kind === 'roster_rule' && proposal.anchor.rule_index === i && (
+                <RuleSuggestion proposal={proposal} pending={pending} />
+              )}
+            </div>
+          ))}
+          {rules.length === 0 && (
+            <div className="text-xs text-ink-faint">אין הנחיות כלליות עדיין.</div>
+          )}
+        </div>
+        {proposal?.anchor?.kind === 'roster_rule_new' && (
+          <NewRuleSuggestion proposal={proposal} pending={pending} />
+        )}
+        <div className="mt-2.5 flex items-start gap-2 border-t border-border-subtle pt-2.5">
+          <input
+            value={newRule}
+            onChange={(e) => setNewRule(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && addRule()}
+            placeholder='למשל: "אין לשבץ את דנה ומאיה יחד"'
+            className="min-w-0 flex-1 rounded-lg border border-border bg-white px-2.5 py-1.5 text-sm focus-visible:border-primary"
+          />
+          <button
+            type="button"
+            disabled={!newRule.trim() || rulesSaving}
+            onClick={addRule}
+            className="shrink-0 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs font-bold text-ink-subtle hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            + הוסף כלל
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -435,7 +539,7 @@ function GeneralNotesEditor({ worker, roster, onSaved, onError }) {
   }
 
   return (
-    <div className="flex gap-2">
+    <div className="flex flex-col items-start gap-2">
       <textarea
         value={text}
         onChange={(e) => setText(e.target.value)}
@@ -446,7 +550,7 @@ function GeneralNotesEditor({ worker, roster, onSaved, onError }) {
       <button
         disabled={!dirty || saving}
         onClick={save}
-        className="h-fit shrink-0 rounded-lg bg-ink px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
+        className="rounded-lg bg-ink px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
       >
         {saving ? 'שומר…' : 'שמור'}
       </button>

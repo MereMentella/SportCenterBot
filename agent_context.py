@@ -113,6 +113,14 @@ def kb_sections():
     return out
 
 
+def kb_topics():
+    """Every topic, for kb_section_add — picking which topic a brand-new
+    section belongs under. Cheaper than kb_sections() when there's no
+    existing section to anchor to yet."""
+    kb = kb_render.load_kb()
+    return [{"index": i, "title": t["title"]} for i, t in enumerate(kb["topics"])]
+
+
 def render_kb_lines(items):
     lines = []
     for it in items:
@@ -122,6 +130,10 @@ def render_kb_lines(items):
                 val += f' (הנחה: {it["discounted"]} ש"ח)'
         elif it["kind"] == "hours":
             val = it["value"]
+        elif it["kind"] == "tiered_price":
+            # Full expanded breakdown, not a one-liner — same text the bot
+            # itself reads, so the agent's grounding never disagrees with it.
+            val = it["fingerprint"]
         else:
             val = it["text"]
         label = f'{it["label"]}: ' if it.get("label") else ""
@@ -134,6 +146,10 @@ def render_kb_section_lines(sections):
         f'{s["index"]} | {s["topic"]} | {" / ".join(s["headers"]) or "כללי"}'
         for s in sections
     ) or "(אין סעיפים)"
+
+
+def render_kb_topic_lines(topics):
+    return "\n".join(f'{t["index"]} | {t["title"]}' for t in topics) or "(אין נושאים)"
 
 
 def fingerprint_kb_item(item):

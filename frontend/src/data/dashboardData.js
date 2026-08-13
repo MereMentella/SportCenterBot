@@ -1,8 +1,12 @@
+// `icon` replaces the old per-item `color` — the sidebar used six coloured
+// dots as a stand-in for iconography, which encoded nothing (the comment in
+// index.css said as much: "no other semantic meaning"). Real icons name the
+// section; colour is now carried by the active state alone.
 export const navItems = [
-  { id: 'kb', label: 'מאגר ידע', color: 'var(--color-primary)' },
-  { id: 'complaints', label: 'פניות ציבור', color: 'var(--color-accent-red)' },
-  { id: 'referrals', label: 'אקדמיה והפניות', color: 'var(--color-accent-orange)' },
-  { id: 'hours', label: 'טבלת שעות חודשית', color: 'var(--color-success)' },
-  { id: 'shifts', label: 'משמרות קבלה', color: 'var(--color-primary-hover)' },
-  { id: 'special', label: 'הודעות מיוחדות', color: 'var(--color-accent-yellow)' },
+  { id: 'kb', label: 'מאגר ידע', icon: 'book' },
+  { id: 'complaints', label: 'פניות ציבור', icon: 'chat' },
+  { id: 'referrals', label: 'אקדמיה והפניות', icon: 'graduation' },
+  { id: 'hours', label: 'טבלת שעות חודשית', icon: 'calendar' },
+  { id: 'shifts', label: 'משמרות קבלה', icon: 'clock' },
+  { id: 'special', label: 'הודעות מיוחדות', icon: 'megaphone' },
 ]

@@ -24,6 +24,20 @@ def render_item(item):
         if item.get("discounted"):
             return f'{base} (עם הנחה: {item["discounted"]} {SHEKEL}).'
         return f"{base}."
+    if kind == "tiered_price":
+        # Staff edits only the base price + per-unit step; the bot needs an
+        # exact figure for every unit count so it never has to interpolate a
+        # customer's price itself. Expand to one line per unit here, once,
+        # rather than making the bot do arithmetic at answer time.
+        base = int(item["base"])
+        step = int(item["unit_price"])
+        lo, hi = int(item["min_units"]), int(item["max_units"])
+        lines = []
+        for n in range(lo, hi + 1):
+            unit_word = item["unit_label_singular"] if n == 1 else item["unit_label_plural"]
+            total = base + n * step
+            lines.append(f'* {item["label"]} {n} {unit_word}: {total:,} {SHEKEL}.')
+        return lines
     return f'* {item["text"]}'
 
 
@@ -32,7 +46,12 @@ def render_topic(topic):
     for section in topic["sections"]:
         lines.extend([""] * section.get("gap_before", 0))
         lines.extend(section.get("headers", []))
-        lines.extend(render_item(item) for item in section["items"])
+        for item in section["items"]:
+            rendered = render_item(item)
+            if isinstance(rendered, list):
+                lines.extend(rendered)
+            else:
+                lines.append(rendered)
     return "﻿" + "\r\n".join(lines)
 
 

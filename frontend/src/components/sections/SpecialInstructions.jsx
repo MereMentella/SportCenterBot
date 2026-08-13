@@ -177,7 +177,7 @@ export default function SpecialInstructions() {
         <h1 className="m-0 text-2xl font-extrabold">הודעות מיוחדות</h1>
         <button
           onClick={() => setAdding((v) => !v)}
-          className="rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-ink hover:bg-primary-hover"
+          className="rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-white hover:bg-primary-hover"
         >
           + הודעה חדשה
         </button>

@@ -107,7 +107,7 @@ export default function SchedulePrintSheet({ schedule, onClose }) {
         <div className="flex gap-2">
           <button
             onClick={() => window.print()}
-            className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-ink hover:bg-primary-hover"
+            className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-white hover:bg-primary-hover"
           >
             הדפסה
           </button>

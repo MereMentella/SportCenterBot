@@ -506,6 +506,128 @@ def _kb_text_add_apply(resolved):
 
 
 # ============================================================
+# kb_section_header_set
+# ============================================================
+# Replaces a section's headers wholesale with a single header string — 26 of
+# 27 non-empty sections in the real KB have exactly one header line; the one
+# 2-line exception (בריכה / מחירון...) is left to the manual UI, which edits
+# each header line separately, since a single free-text field is what a
+# natural-language request can actually describe. An empty header is
+# rejected via _require_str: kb_render.render_topic() writes headers as bare
+# lines, and dumb_bot/rule_bot.py's parse_sections() — the reader the
+# member-facing bot actually uses — treats a blank line as nothing at all.
+# A section left with no header wouldn't error; its items would silently
+# get absorbed into whichever section renders above it in the .txt file.
+
+def _kb_section_header_set_validate(params, ctx):
+    entries, allowed = ctx
+    section = _require_index(params, "section_index", entries, allowed, "לא נמצא סעיף מתאים.")
+    header = _require_str(params, "header", "לא צוינה כותרת חדשה.")
+    return {
+        "_topic_idx": section["_topic_idx"],
+        "_section_idx": section["_section_idx"],
+        "topic_title": section["topic"],
+        "before_headers": section["headers"],
+        "header": header,
+    }
+
+
+def _kb_section_header_set_preview(resolved, ctx):
+    before = " / ".join(resolved["before_headers"]) or "כללי"
+    return {
+        "before": f'{resolved["topic_title"]} / {before}',
+        "after": f'{resolved["topic_title"]} / {resolved["header"]}',
+        "warnings": [],
+        "anchor": {"kind": "kb_section", "topic_idx": resolved["_topic_idx"], "section_idx": resolved["_section_idx"]},
+    }
+
+
+def _kb_section_header_set_apply(resolved):
+    kb = kb_render.load_kb()
+    section = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]
+    section["headers"] = [resolved["header"]]
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return {"headers": section["headers"]}
+
+
+# ============================================================
+# kb_section_add
+# ============================================================
+# A brand-new section is always created with a header and no items — never
+# staged blank to be named later, for the same reason kb_section_header_set
+# rejects an empty header above: an unnamed section is invisible/broken to
+# the member-facing bot the moment it has content, not an error anywhere.
+
+def _kb_section_add_validate(params, ctx):
+    entries, allowed = ctx
+    topic = _require_index(params, "topic_index", entries, allowed, "לא נמצא נושא מתאים.")
+    header = _require_str(params, "header", "לא צוינה כותרת לקטגוריה החדשה.")
+    return {"_topic_idx": topic["index"], "topic_title": topic["title"], "header": header}
+
+
+def _kb_section_add_preview(resolved, ctx):
+    return {
+        "before": f'(קטגוריה חדשה תתווסף תחת {resolved["topic_title"]})',
+        "after": resolved["header"],
+        "warnings": [],
+        "anchor": {"kind": "kb_section_new", "topic_idx": resolved["_topic_idx"]},
+    }
+
+
+def _kb_section_add_apply(resolved):
+    kb = kb_render.load_kb()
+    new_section = {"headers": [resolved["header"]], "items": []}
+    kb["topics"][resolved["_topic_idx"]]["sections"].append(new_section)
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return new_section
+
+
+# ============================================================
+# kb_section_delete — whole category, including every item in it
+# ============================================================
+# The manual UI's equivalent is drag-to-delete (no confirm dialog there
+# either — see KnowledgeBase.jsx's delete zone), so this mirrors
+# kb_item_delete's staleness guard exactly rather than adding a second
+# safety net: capture the headers at propose time, re-verify at apply time,
+# refuse if the KB moved since — that's the check that matters, not an
+# extra click.
+
+def _kb_section_delete_validate(params, ctx):
+    entries, allowed = ctx
+    section = _require_index(params, "section_index", entries, allowed, "לא נמצא סעיף מתאים למחיקה.")
+    return {
+        "_topic_idx": section["_topic_idx"],
+        "_section_idx": section["_section_idx"],
+        "topic_title": section["topic"],
+        "headers": section["headers"],
+    }
+
+
+def _kb_section_delete_preview(resolved, ctx):
+    before = " / ".join(resolved["headers"]) or "כללי"
+    return {
+        "before": f'{resolved["topic_title"]} / {before}',
+        "after": "(הקטגוריה תימחק, כולל כל הפריטים בתוכה)",
+        "warnings": [],
+        "anchor": {"kind": "kb_section", "topic_idx": resolved["_topic_idx"], "section_idx": resolved["_section_idx"]},
+    }
+
+
+def _kb_section_delete_apply(resolved):
+    kb = kb_render.load_kb()
+    sections = kb["topics"][resolved["_topic_idx"]]["sections"]
+    idx = resolved["_section_idx"]
+    if not (0 <= idx < len(sections)) or sections[idx]["headers"] != resolved["headers"]:
+        raise ValueError("הסעיף השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    removed = sections.pop(idx)
+    kb_render.save_kb(kb)
+    kb_render.render_all(kb=kb)
+    return removed
+
+
+# ============================================================
 # kb_item_delete — across all kinds
 # ============================================================
 
@@ -1309,14 +1431,119 @@ def _roster_worker_note_set_apply(resolved):
     return {"worker_id": resolved["worker_id"], "notes": resolved["notes"]}
 
 
+# ---- roster_rule_add / roster_rule_set / roster_rule_delete ----
+# Roster-WIDE policy, not tied to any one worker — the standing rules the
+# manager holds in her head when building a week (e.g. "don't schedule דנה
+# and מאיה together"), kept as a LIST of individual rules rather than one
+# free-text blob — mirrors how KB items work (kb_item_new/kb_text_set/
+# kb_item_delete), so the manual UI can add/edit/delete one rule at a time.
+# Distinct from roster_worker_note_set above, which is one worker's own
+# preferences — a message naming two workers by a shared rule belongs here.
+
+def _roster_rule_add_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    return {"text": _require_str(params, "text", "יש לציין את תוכן הכלל.")}
+
+
+def _roster_rule_add_preview(resolved, ctx):
+    return {
+        "before": "(אין)",
+        "after": resolved["text"],
+        "warnings": [],
+        "anchor": {"kind": "roster_rule_new"},
+    }
+
+
+def _roster_rule_add_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    roster = dict(roster)
+    roster["general_instructions"] = [*(roster.get("general_instructions") or []), resolved["text"]]
+    roster_render.save_roster(roster)
+    return {"text": resolved["text"]}
+
+
+def _roster_rule_set_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "rule_index", entries, allowed, "לא נמצא כלל מתאים.")
+    text = _require_str(params, "text", "יש לציין את הטקסט המעודכן.")
+    return {"index": item["index"], "before_text": item["text"], "text": text}
+
+
+def _roster_rule_set_preview(resolved, ctx):
+    return {
+        "before": resolved["before_text"],
+        "after": resolved["text"],
+        "warnings": [],
+        "anchor": {"kind": "roster_rule", "rule_index": resolved["index"]},
+    }
+
+
+def _roster_rule_set_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    rules = list(roster.get("general_instructions") or [])
+    idx = resolved["index"]
+    if not (0 <= idx < len(rules)) or rules[idx] != resolved["before_text"]:
+        raise ValueError("הכלל השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    roster = dict(roster)
+    rules[idx] = resolved["text"]
+    roster["general_instructions"] = rules
+    roster_render.save_roster(roster)
+    return {"index": idx, "text": resolved["text"]}
+
+
+def _roster_rule_delete_validate(params, ctx):
+    entries, allowed = ctx
+    item = _require_index(params, "rule_index", entries, allowed, "לא נמצא כלל מתאים למחיקה.")
+    return {"index": item["index"], "text": item["text"]}
+
+
+def _roster_rule_delete_preview(resolved, ctx):
+    return {
+        "before": resolved["text"],
+        "after": "(הכלל יימחק)",
+        "warnings": [],
+        "anchor": {"kind": "roster_rule", "rule_index": resolved["index"]},
+    }
+
+
+def _roster_rule_delete_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    rules = list(roster.get("general_instructions") or [])
+    idx = resolved["index"]
+    if not (0 <= idx < len(rules)) or rules[idx] != resolved["text"]:
+        raise ValueError("הכלל השתנה מאז ההצעה — נסח את הבקשה מחדש.")
+    roster = dict(roster)
+    del rules[idx]
+    roster["general_instructions"] = rules
+    roster_render.save_roster(roster)
+    return {"index": idx}
+
+
 def _ctx_roster(msg):
     return roster_render.load_roster()
+
+
+def _ctx_roster_rules(msg):
+    roster = roster_render.load_roster()
+    rules = roster.get("general_instructions") or [] if roster else []
+    return [{"index": i, "text": r} for i, r in enumerate(rules)], None
 
 
 def _render_roster_ctx(roster):
     if roster is None:
         return "אין טבלת משמרות טעונה."
-    lines = ["עובדי קבלה פעילים:"]
+    lines = []
+    rules = roster.get("general_instructions") or []
+    if rules:
+        lines.append("הנחיות כלליות קיימות לשיבוץ: " + " · ".join(rules))
+    lines.append("עובדי קבלה פעילים:")
     for w in roster["workers"]:
         if not w.get("active", True):
             continue
@@ -1324,6 +1551,13 @@ def _render_roster_ctx(roster):
         lines.append(f'- {w["name"]}{suffix}')
     lines.append("משמרות אפשריות (מזהה — שעות): " + ", ".join(f'{s["id"]} {s["time"]}' for s in roster["shift_slots"]))
     return "\n".join(lines)
+
+
+def _render_roster_rules_ctx(ctx):
+    entries, _ = ctx
+    if not entries:
+        return "(אין הנחיות כלליות כרגע)"
+    return "\n".join(f'{e["index"]} | {e["text"]}' for e in entries)
 
 
 # ============================================================
@@ -1350,6 +1584,10 @@ def _ctx_kb_text_shortlisted(msg):
 
 def _ctx_kb_sections(msg):
     return agent_context.kb_sections(), None
+
+
+def _ctx_kb_topics(msg):
+    return agent_context.kb_topics(), None
 
 
 def _ctx_kb_any_shortlisted(msg):
@@ -1382,6 +1620,11 @@ def _render_kb_ctx(ctx):
 def _render_kb_sections_ctx(ctx):
     entries, _ = ctx
     return agent_context.render_kb_section_lines(entries)
+
+
+def _render_kb_topics_ctx(ctx):
+    entries, _ = ctx
+    return agent_context.render_kb_topic_lines(entries)
 
 
 def _render_schedule_ctx(ctx):
@@ -1491,6 +1734,39 @@ ACTIONS = {
         ],
         validate=_kb_text_add_validate, preview=_kb_text_add_preview, apply=_kb_text_add_apply,
         needs_rebuild=True, destructive=False,
+    ),
+    "kb_section_header_set": Action(
+        id="kb_section_header_set", label="מאגר ידע", section="kb",
+        description="לשנות את הכותרת של סעיף קיים במאגר הידע",
+        examples=["תשנה את הכותרת של סעיף המחירון ל'מחירון 2026'", "תעדכן את כותרת נהלי הבריכה"],
+        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+        fields=[
+            ("section_index", "int", True, "אינדקס הסעיף מהרשימה"),
+            ("header", "str", True, "הכותרת החדשה, מלאה"),
+        ],
+        validate=_kb_section_header_set_validate, preview=_kb_section_header_set_preview,
+        apply=_kb_section_header_set_apply, needs_rebuild=True, destructive=False,
+    ),
+    "kb_section_add": Action(
+        id="kb_section_add", label="מאגר ידע", section="kb",
+        description="להוסיף קטגוריה (סעיף) חדשה וריקה תחת נושא קיים במאגר הידע",
+        examples=["תוסיף קטגוריה חדשה בבריכה בשם 'חוגי שחייה'", "תפתח סעיף חדש בחדר כושר לציוד אישי"],
+        context=_ctx_kb_topics, context_render=_render_kb_topics_ctx,
+        fields=[
+            ("topic_index", "int", True, "אינדקס הנושא מהרשימה"),
+            ("header", "str", True, "הכותרת של הקטגוריה החדשה"),
+        ],
+        validate=_kb_section_add_validate, preview=_kb_section_add_preview,
+        apply=_kb_section_add_apply, needs_rebuild=True, destructive=False,
+    ),
+    "kb_section_delete": Action(
+        id="kb_section_delete", label="מאגר ידע", section="kb",
+        description="למחוק קטגוריה (סעיף) שלמה במאגר הידע, כולל כל הפריטים בתוכה",
+        examples=["תמחק את הקטגוריה של חוגי שחייה", "תוריד את הסעיף על ציוד אישי בחדר כושר"],
+        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+        fields=[("section_index", "int", True, "אינדקס הסעיף למחיקה מהרשימה")],
+        validate=_kb_section_delete_validate, preview=_kb_section_delete_preview,
+        apply=_kb_section_delete_apply, needs_rebuild=True, destructive=True,
     ),
     "kb_item_delete": Action(
         id="kb_item_delete", label="מאגר ידע", section="kb",
@@ -1682,6 +1958,40 @@ ACTIONS = {
         ],
         validate=_roster_worker_note_set_validate, preview=_roster_worker_note_set_preview,
         apply=_roster_worker_note_set_apply, needs_rebuild=False, destructive=False,
+    ),
+    "roster_rule_add": Action(
+        id="roster_rule_add", label="משמרות קבלה", section="shifts",
+        description=(
+            "להוסיף כלל/הנחיה כללית חדשה לשיבוץ משמרות — מדיניות של המנהל/ת שלא שייכת לעובד/ת "
+            "ספציפי/ת אחד/ת, כולל כללים בין שני עובדים (למשל \"לא לשבץ את דנה ומאיה יחד\"). "
+            "לא מתאים לבקשה על ההעדפות הקבועות של עובד/ת בודד/ת — לזה יש roster_worker_note_set."
+        ),
+        examples=['תוסיף הנחיה שלא לשבץ את דנה ומאיה יחד', 'תוסיף כלל שביום שישי צריך תמיד מישהו עם ניסיון'],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[("text", "str", True, "תוכן הכלל, משפט אחד")],
+        validate=_roster_rule_add_validate, preview=_roster_rule_add_preview,
+        apply=_roster_rule_add_apply, needs_rebuild=False, destructive=False,
+    ),
+    "roster_rule_set": Action(
+        id="roster_rule_set", label="משמרות קבלה", section="shifts",
+        description="לערוך כלל קיים מתוך רשימת ההנחיות הכלליות לשיבוץ משמרות",
+        examples=['תעדכן את הכלל על דנה ומאיה שזה רק בימי שישי', 'תשנה את הכלל הראשון בהנחיות הכלליות'],
+        context=_ctx_roster_rules, context_render=_render_roster_rules_ctx,
+        fields=[
+            ("rule_index", "int", True, "האינדקס של הכלל לעריכה, מתוך הרשימה שהוצגה"),
+            ("text", "str", True, "הטקסט המעודכן של הכלל"),
+        ],
+        validate=_roster_rule_set_validate, preview=_roster_rule_set_preview,
+        apply=_roster_rule_set_apply, needs_rebuild=False, destructive=False,
+    ),
+    "roster_rule_delete": Action(
+        id="roster_rule_delete", label="משמרות קבלה", section="shifts",
+        description="למחוק כלל קיים מתוך רשימת ההנחיות הכלליות לשיבוץ משמרות",
+        examples=['תמחק את הכלל על דנה ומאיה, זה כבר לא רלוונטי', 'תוריד את הכלל הראשון בהנחיות הכלליות'],
+        context=_ctx_roster_rules, context_render=_render_roster_rules_ctx,
+        fields=[("rule_index", "int", True, "האינדקס של הכלל למחיקה, מתוך הרשימה שהוצגה")],
+        validate=_roster_rule_delete_validate, preview=_roster_rule_delete_preview,
+        apply=_roster_rule_delete_apply, needs_rebuild=False, destructive=True,
     ),
 }
 

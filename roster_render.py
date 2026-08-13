@@ -62,6 +62,18 @@ def normalize_roster(roster):
         return None
     roster = dict(roster)
     roster.setdefault("version", 1)
+    # Roster-wide, not tied to any one worker — distinct from a worker's own
+    # general_notes below. A list of individual rules (add/edit/delete one
+    # at a time, mirroring KB items), not one free-text blob — a lone
+    # leftover string is wrapped rather than dropped, defensive against any
+    # hand-edited or pre-list-shape data.
+    gi = roster.get("general_instructions")
+    if isinstance(gi, str):
+        roster["general_instructions"] = [gi] if gi.strip() else []
+    elif isinstance(gi, list):
+        roster["general_instructions"] = [str(r) for r in gi if str(r).strip()]
+    else:
+        roster["general_instructions"] = []
 
     workers = []
     for w in roster.get("workers", []):
