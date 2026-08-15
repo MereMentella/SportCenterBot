@@ -191,7 +191,16 @@ def render_notice_lines(items):
 # ---------- Complaints ----------
 
 def complaints(open_only=True):
-    raw = sheets_write.get_complaints()
+    """Draws from get_all_complaints() — every month, not just the current
+    tab — newest month first (get_all_complaints's own tab order), so the
+    dashboard's staff search bar and the agent's own search see the same
+    pool: shortlist() below only ever hands the model its top-k local
+    matches, so widening the pool costs one extra Sheets read, not extra
+    model context. Each entry carries `tab` so a resolved action can write
+    back to the month it actually came from, not whatever "today" resolves
+    to at apply time. Includes closed complaints — "was Yossi's complaint
+    handled?" is a real question, and every field is editable now."""
+    raw = sheets_write.get_all_complaints()
     out = []
     for c in raw:
         if open_only and c.get("resolution"):
@@ -200,11 +209,13 @@ def complaints(open_only=True):
         out.append({
             "index": len(out),
             "row": c["row"],
+            "tab": c["month_tab"],
             "name": c.get("customer_name", ""),
             "phone": c.get("customer_phone", ""),
             "topic": c.get("topic", ""),
             "details": details,
             "details_short": details[:90],
+            "date_raised": c.get("date_raised", ""),
             "status": "טופל" if c.get("resolution") else "פתוח",
             "fingerprint": fingerprint_complaint(c),
         })
@@ -215,7 +226,8 @@ def render_complaint_lines(items):
     if not items:
         return "(אין פניות פתוחות)"
     return "\n".join(
-        f'{c["index"]} | {c["name"] or "—"} | {c["phone"] or "—"} | {c["topic"] or "אחר"} | {c["details_short"]}'
+        f'{c["index"]} | {c["name"] or "—"} | {c["phone"] or "—"} | {c["topic"] or "אחר"} | '
+        f'{c["date_raised"] or "—"} | {c["details_short"]}'
         for c in items
     )
 

@@ -39,7 +39,7 @@ export default function Dashboard() {
     <PendingProposalProvider sessionId={agentSessionId} onApplied={handleApplied}>
       <div
         dir="rtl"
-        className="flex h-svh flex-col overflow-hidden bg-white text-ink"
+        className="flex h-svh flex-col overflow-hidden bg-surface text-ink"
       >
         <Header />
         <div className="flex flex-1 flex-row overflow-hidden">

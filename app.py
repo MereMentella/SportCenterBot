@@ -26,6 +26,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
 import agent
+import agent_context
 import bot_core
 import drive_sync
 import kb_render
@@ -566,44 +567,134 @@ async def delete_notice(notice_id: str):
     return {"status": "ok"}
 
 
-# If a 5th action needs its own field, convert this to a Pydantic
+# If a 6th action needs its own field, convert this to a Pydantic
 # discriminated union instead of adding another optional field.
 class ComplaintAction(BaseModel):
-    action: str  # "assign" | "handled" | "dismiss" | "edit"
+    action: str  # "assign" | "handled" | "dismiss" | "edit" | "update"
     note: str | None = None
     handled_by: str | None = None
     details: str | None = None
+    fields: dict[str, str] | None = None  # action="update"
+
+
+class ComplaintCreate(BaseModel):
+    customer_name: str = ""
+    customer_id: str = ""
+    customer_phone: str = ""
+    details: str = ""
+    topic: str = "אחר"
+    date: str  # ISO "YYYY-MM-DD" — the only place a year exists; column D has none
+    logged_by: str | None = None
+
+
+# Registered before /api/complaints/{row} — same reasoning as the schedule
+# routes above: a literal path segment must be declared ahead of a
+# path-parameter route it could otherwise collide with.
+@app.get("/api/complaints/months")
+async def get_complaint_months():
+    try:
+        return sheets_write.list_months()
+    except Exception as e:
+        logger.error(f"Failed to list complaint months: {e}")
+        raise HTTPException(status_code=502, detail="Could not read the פניות ציבור sheet. Check the server log.")
 
 
 @app.get("/api/complaints")
-async def list_complaints():
+async def list_complaints(scope: str = "month", month: str | None = None):
     try:
-        return sheets_write.get_complaints()
+        if scope == "all":
+            return sheets_write.get_all_complaints()
+        tab = sheets_write.tab_for_key(month) if month else None
+        return sheets_write.get_complaints(tab=tab)
     except Exception as e:
         logger.error(f"Failed to read complaints: {e}")
         raise HTTPException(status_code=502, detail="Could not read the פניות ציבור sheet. Check the server log.")
 
 
+@app.post("/api/complaints")
+async def create_complaint(body: ComplaintCreate):
+    """Serves both the duplicate feature and manual creation. The target
+    month comes only from `date` — column D (date_raised) has no year, so
+    the year the row lands under is decided here, once, at creation time."""
+    if body.topic not in sheets_write.TOPICS:
+        raise HTTPException(status_code=400, detail=f"topic must be one of {sheets_write.TOPICS}")
+    try:
+        target = datetime.datetime.strptime(body.date, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="date must be an ISO date, e.g. 2026-08-15")
+
+    try:
+        return sheets_write.create_complaint(
+            target,
+            customer_name=body.customer_name,
+            customer_id=body.customer_id,
+            customer_phone=body.customer_phone,
+            details=body.details,
+            topic=body.topic,
+            logged_by=body.logged_by,
+        )
+    except Exception as e:
+        logger.error(f"Failed to create complaint: {e}")
+        raise HTTPException(status_code=502, detail="Could not write to the פניות ציבור sheet. Check the server log.")
+
+
 @app.patch("/api/complaints/{row}")
-async def patch_complaint(row: int, body: ComplaintAction):
+async def patch_complaint(row: int, body: ComplaintAction, month: str | None = None):
     today = time.strftime("%d/%m")
     try:
+        tab = sheets_write.tab_for_key(month) if month else None
         if body.action == "assign":
-            sheets_write.update_complaint(row, assigned_date=today, handled_by=body.handled_by or "קבלה")
+            sheets_write.update_complaint(row, tab=tab, assigned_date=today, handled_by=body.handled_by or "קבלה")
         elif body.action == "handled":
-            sheets_write.update_complaint(row, resolution=body.note or "טופל", resolved_date=today)
+            sheets_write.update_complaint(row, tab=tab, resolution=body.note or "טופל", resolved_date=today)
         elif body.action == "dismiss":
-            sheets_write.update_complaint(row, resolution=body.note or "לא פנייה אמיתית — נסגר", resolved_date=today)
+            sheets_write.update_complaint(row, tab=tab, resolution=body.note or "לא פנייה אמיתית — נסגר", resolved_date=today)
         elif body.action == "edit":
             text = (body.details or "").strip()
             if not text:
                 raise HTTPException(status_code=400, detail="details must not be empty for action=edit")
-            sheets_write.update_complaint(row, details=text)
+            sheets_write.update_complaint(row, tab=tab, details=text)
+        elif body.action == "update":
+            fields = body.fields or {}
+            if "date_raised" in fields:
+                raise HTTPException(
+                    status_code=400,
+                    detail="date_raised can't be edited directly — it decides the month tab. Duplicate to a new date instead.",
+                )
+            unknown = set(fields) - set(sheets_write.EDITABLE_COLUMN_KEYS)
+            if unknown:
+                raise HTTPException(status_code=400, detail=f"unknown field(s): {sorted(unknown)}")
+            if "topic" in fields and fields["topic"] not in sheets_write.TOPICS:
+                raise HTTPException(status_code=400, detail=f"topic must be one of {sheets_write.TOPICS}")
+            sheets_write.update_complaint(row, tab=tab, raw=True, **fields)
         else:
-            raise HTTPException(status_code=400, detail="action must be assign, handled, dismiss, or edit")
+            raise HTTPException(status_code=400, detail="action must be assign, handled, dismiss, edit, or update")
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to update complaint row {row}: {e}")
+        raise HTTPException(status_code=502, detail="Could not write to the פניות ציבור sheet. Check the server log.")
+    return {"status": "ok"}
+
+
+@app.delete("/api/complaints/{row}")
+async def delete_complaint(row: int, month: str | None = None, expect: str | None = None):
+    """expect is agent_context.fingerprint_complaint's output for the row the
+    client thinks it's deleting — reusing the agent's own staleness check
+    rather than inventing a second identity notion. Refuses (409) if the row
+    has changed since the client last saw it, e.g. another staff member's
+    edit landed first."""
+    try:
+        tab = sheets_write.tab_for_key(month) if month else sheets_write.current_tab()
+        current = next((c for c in sheets_write.get_complaints(tab=tab) if c["row"] == row), None)
+        if current is None:
+            raise HTTPException(status_code=404, detail="Complaint not found")
+        if expect is not None and agent_context.fingerprint_complaint(current) != expect:
+            raise HTTPException(status_code=409, detail="המידע השתנה מאז הבקשה — רענן ונסה שוב")
+        sheets_write.delete_complaint_row(tab, row)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to delete complaint row {row}: {e}")
         raise HTTPException(status_code=502, detail="Could not write to the פניות ציבור sheet. Check the server log.")
     return {"status": "ok"}

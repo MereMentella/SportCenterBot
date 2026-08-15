@@ -440,9 +440,15 @@ def test_schedule_day_entry_set_rejects_on_closed_day(sandbox):
 def fake_complaints(monkeypatch):
     rows = [
         {"row": 5, "customer_name": "בדיקה", "customer_phone": "050-0000000",
-         "topic": "בריכה", "details": "תקלה כלשהי", "resolution": ""},
+         "topic": "בריכה", "details": "תקלה כלשהי", "resolution": "",
+         "month_tab": "אוגוסט 26", "month_key": "2026-08"},
     ]
-    monkeypatch.setattr("sheets_write.get_complaints", lambda: rows)
+    # agent_context.complaints() now draws from get_all_complaints() (every
+    # month, not just the current tab — see its docstring); apply-time
+    # staleness rechecks still go through get_complaints(tab=...) for one
+    # specific tab, which is why both are mocked here.
+    monkeypatch.setattr("sheets_write.get_all_complaints", lambda: rows)
+    monkeypatch.setattr("sheets_write.get_complaints", lambda tab=None: rows)
 
     calls = []
 
@@ -485,9 +491,10 @@ def test_complaint_apply_detects_staleness(fake_complaints, monkeypatch):
     entries, allowed = _complaint_ctx(rows)
     resolved = a.validate({"complaint_index": 0, "customer_name": "בדיקה"}, (entries, allowed))
     # Row content changed since propose (customer complained about something else).
-    monkeypatch.setattr("sheets_write.get_complaints", lambda: [
+    monkeypatch.setattr("sheets_write.get_complaints", lambda tab=None: [
         {"row": 5, "customer_name": "בדיקה", "customer_phone": "050-0000000",
-         "topic": "בריכה", "details": "תקלה אחרת לגמרי", "resolution": ""},
+         "topic": "בריכה", "details": "תקלה אחרת לגמרי", "resolution": "",
+         "month_tab": "אוגוסט 26", "month_key": "2026-08"},
     ])
     with pytest.raises(ValueError):
         a.apply(resolved)

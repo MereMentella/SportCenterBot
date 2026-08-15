@@ -1,22 +1,28 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getKb, saveKb } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
 import { useSortable } from '../../useSortable'
+import Badge from '../ui/Badge'
 import Button from '../ui/Button'
 import ConfirmButton from '../ui/ConfirmButton'
 import Icon from '../ui/Icon'
 import Input from '../ui/Input'
 
-// Topic titles in kb.json carry decorative emoji (🏊 🎾 📱 …) that were fine
-// as a data label but read as vibe-coded next to a real line-icon set —
-// mixing emoji into an icon system is one of the standard tells. Stripped at
-// the display layer only: kb.json is untouched, so what the bot reads and
-// what round-trips through kb_render.py is byte-identical.
-const EMOJI = /[\p{Extended_Pictographic}️‍]/gu
-function displayTitle(title) {
-  return title.replace(EMOJI, '').replace(/\s{2,}/g, ' ').trim()
+// Most kb.json topic titles already carry an emoji (בריכה 🏊, מגרשי טניס 🎾…);
+// two don't. Frontend-only fill-in so all six tabs read consistently — the
+// title itself, and what kb_render.py writes into the bot's .txt files,
+// stays byte-identical either way.
+const EMOJI = /[\p{Extended_Pictographic}️‍]/u
+const FALLBACK_EMOJI = {
+  'מתקנים_כלליים.txt': '🏢',
+  'פרטי_קשר.txt': '📞',
+}
+function displayTitle(title, file) {
+  if (EMOJI.test(title)) return title
+  const emoji = FALLBACK_EMOJI[file]
+  return emoji ? `${title} ${emoji}` : title
 }
 
 function itemText(item) {
@@ -89,7 +95,7 @@ function ItemSuggestion({ suggestion }) {
 // pointerdown on an input/textarea/button pass through untouched. There
 // are no drop-target handlers either — the target slot is computed from
 // pointer geometry.
-function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, autoFocus, drag }) {
+function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, dirty, autoFocus, drag }) {
   let row
   if (item.type === 'hours') {
     row = (
@@ -272,7 +278,7 @@ function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, auto
   return (
     <div
       {...drag}
-      className={`mb-2 rounded-lg border border-border-subtle bg-surface-raised px-3 last:mb-0 ${
+      className={`relative mb-2 rounded-lg border border-border-subtle bg-surface-raised px-3 last:mb-0 ${
         draggable ? 'cursor-grab active:cursor-grabbing' : ''
       }`}
       style={{
@@ -280,6 +286,14 @@ function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, auto
         ...(suggestion ? { outline: `2px solid ${SUGGESTION_BORDER}`, outlineOffset: 2, borderRadius: 10 } : null),
       }}
     >
+      {/* Unsaved-local-edit mark. Suppressed whenever `suggestion` is set —
+          the two states never render on the same row, see the caller. */}
+      {dirty && (
+        <span
+          className="absolute inset-y-1.5 start-0 w-0.5 rounded-full bg-dirty"
+          style={{ animation: 'dirty-mark-in var(--duration-base) var(--ease-out)' }}
+        />
+      )}
       {rowWithDelete}
       {suggestion && <ItemSuggestion suggestion={suggestion} />}
     </div>
@@ -418,6 +432,7 @@ function SectionCard({
   autoFocusItemIdx,
   topicTitle,
   sectionDrag,
+  kbDirty,
 }) {
   // Own hook per card — items only ever move within their own section.
   // Called unconditionally (before the search early-return below) to
@@ -447,13 +462,16 @@ function SectionCard({
   // own pointerdown handlers stop propagation so a press on an item never
   // also arms the section.
   const sectionDraggable = Boolean(sectionDrag?.onPointerDown)
+  // Local edits only — a pending proposal never touches `kb`, so there's no
+  // overlap to resolve against the section header's own suggestion outline.
+  const isDirty = kbDirty?.section(topicIdx, sectionIdx) ?? false
 
   return (
     <div
       {...sectionDrag}
-      className={`rounded-xl border border-border bg-white p-5 shadow-[0_1px_2px_rgba(3,53,85,0.04)] ${
-        sectionDraggable ? 'cursor-grab active:cursor-grabbing' : ''
-      }`}
+      className={`rounded-xl border p-5 shadow-[0_1px_2px_rgba(3,53,85,0.04)] ${
+        isDirty ? 'border-dirty-border bg-white' : 'border-border bg-white'
+      } ${sectionDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
     >
       {topicTitle && (
         <div className="mb-1.5 inline-flex items-center rounded-full bg-surface px-2 py-0.5 text-2xs font-bold text-ink-subtle">
@@ -498,6 +516,9 @@ function SectionCard({
                   }
                 : null
             }
+            // The proposal outline wins on a row that's also locally dirty —
+            // it's the more urgent, blocking state. Never stack both.
+            dirty={!isAnchored && (kbDirty?.item(topicIdx, sectionIdx, itemIdx) ?? false)}
           />
         )
       })}
@@ -512,6 +533,12 @@ const TOPIC_ANCHOR_KINDS = ['kb_item', 'kb_item_new', 'kb_section', 'kb_section_
 export default function KnowledgeBase() {
   const { proposal, status, error: proposalError, approve, reject } = usePendingProposal()
   const [kb, setKb] = useState(null)
+  // KB has no backend draft/publish — a save writes straight to the bot's
+  // files (see app.py's PUT /api/kb). "Dirty" here can only mean "differs
+  // from what's on disk", so this is the doc as last fetched/saved, kept
+  // untouched by every mutator (they all structuredClone `kb`, never
+  // `baseline`) and used purely as a diff target — never rendered directly.
+  const [baseline, setBaseline] = useState(null)
   const [activeTopic, setActiveTopic] = useState(
     TOPIC_ANCHOR_KINDS.includes(proposal?.anchor?.kind) ? proposal.anchor.topic_idx : 0
   )
@@ -524,10 +551,63 @@ export default function KnowledgeBase() {
 
   useEffect(() => {
     getKb()
-      .then((data) => setKb(data))
+      .then((data) => {
+        setKb(data)
+        setBaseline(data)
+      })
       .catch((e) => setError(e.message))
       .finally(() => setLoading(false))
   }, [])
+
+  // Content diff against the last-saved doc — deliberately order-insensitive.
+  // Items and sections have no stable id, so "dirty" is defined as "this
+  // exact content doesn't exist anywhere in the corresponding baseline
+  // scope" rather than "the value at this index changed". That means a
+  // plain drag-to-reorder (items within a section, or whole section cards)
+  // never lights up as an unsaved change — only an actual add/edit/delete
+  // does. Self-corrects if an edit is undone back to its original value.
+  // Cheap at this document's size (tens of KB).
+  const kbDirty = useMemo(() => {
+    if (!kb || !baseline) return { doc: false, section: () => false, item: () => false }
+
+    const sectionKey = (s) => {
+      const items = [...(s.items ?? [])].map((it) => JSON.stringify(it)).sort()
+      return JSON.stringify({ headers: s.headers, items })
+    }
+    const sectionKeys = (topic) => (topic?.sections ?? []).map(sectionKey).sort()
+
+    const doc =
+      kb.topics.length !== baseline.topics.length ||
+      kb.topics.some((t, ti) => {
+        const bt = baseline.topics[ti]
+        if (!bt || t.title !== bt.title) return true
+        return JSON.stringify(sectionKeys(t)) !== JSON.stringify(sectionKeys(bt))
+      })
+
+    const section = (ti, si) => {
+      const cur = kb.topics[ti]?.sections[si]
+      const bt = baseline.topics[ti]
+      if (!cur || !bt) return Boolean(cur) !== Boolean(bt)
+      return !sectionKeys(bt).includes(sectionKey(cur))
+    }
+
+    // Searches the whole baseline topic, not just baseline.section[si] — a
+    // dragged section keeps its own content but moves to a new si, so a
+    // positional lookup here would compare it against a completely
+    // unrelated baseline section and flag every row inside as dirty (this
+    // is exactly the bug: section() above already searches content-wide,
+    // this didn't). Uniqueness of item content within a topic is assumed;
+    // a real KB has no reason to carry two identical rows.
+    const item = (ti, si, ii) => {
+      const cur = kb.topics[ti]?.sections[si]?.items[ii]
+      if (!cur) return false
+      const baseSections = baseline.topics[ti]?.sections ?? []
+      const curKey = JSON.stringify(cur)
+      return !baseSections.some((s) => (s.items ?? []).some((b) => JSON.stringify(b) === curKey))
+    }
+
+    return { doc, section, item }
+  }, [kb, baseline])
 
   // If a KB proposal arrives while this section is already mounted (no
   // remount), jump to its topic tab and drop out of search so the proposal
@@ -679,6 +759,7 @@ export default function KnowledgeBase() {
     try {
       await saveKb(kb)
       setSavedAt(new Date())
+      setBaseline(kb)
     } catch (e) {
       setError(e.message)
     } finally {
@@ -699,11 +780,17 @@ export default function KnowledgeBase() {
           <Button size="lg" variant="primary" onClick={handleSave} disabled={saving}>
             {saving ? 'שומר…' : 'שמור ועדכן'}
           </Button>
-          {savedAt && (
-            <span className="flex items-center gap-1 text-2xs font-bold text-success">
-              <Icon name="check" className="h-3.5 w-3.5" />
-              נשמר ועודכן אצל הבוט
-            </span>
+          {kbDirty.doc ? (
+            <Badge tone="dirty" icon="warning">
+              שינויים לא שמורים
+            </Badge>
+          ) : (
+            savedAt && (
+              <span className="flex items-center gap-1 text-2xs font-bold text-success">
+                <Icon name="check" className="h-3.5 w-3.5" />
+                נשמר ועודכן אצל הבוט
+              </span>
+            )
           )}
           {error && (
             <span className="flex items-center gap-1 text-2xs font-bold text-danger">
@@ -754,7 +841,7 @@ export default function KnowledgeBase() {
               i === activeTopic && !term ? 'bg-ink text-white' : 'text-ink-muted'
             }`}
           >
-            {displayTitle(t.title)}
+            {displayTitle(t.title, t.file)}
           </button>
         ))}
       </div>
@@ -778,7 +865,8 @@ export default function KnowledgeBase() {
                   proposal={proposal}
                   pending={pending}
                   searchTerm={term}
-                  topicTitle={displayTitle(t.title)}
+                  topicTitle={displayTitle(t.title, t.file)}
+                  kbDirty={kbDirty}
                 />
               ))}
             </div>
@@ -809,6 +897,7 @@ export default function KnowledgeBase() {
                       : null
                   }
                   sectionDrag={sectionSort.dragProps(sIdx)}
+                  kbDirty={kbDirty}
                 />
               )
             })}

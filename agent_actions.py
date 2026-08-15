@@ -158,8 +158,15 @@ def _require_index(params, key, entries, allowed, hint):
     return item
 
 
-def _find_complaint_by_row(row):
-    for c in sheets_write.get_complaints():
+def _find_complaint_by_row(row, tab=None):
+    """tab=None keeps every pre-existing caller's behavior (today's tab —
+    only ever relevant to complaint_create's idempotency check, which is
+    deliberately scoped to the current month, see below). The four mutators
+    now always pass the tab a proposal was actually built against, so a
+    proposal previewed in July and approved in August still resolves against
+    July's row instead of silently landing on whatever row shares that
+    number in August's tab."""
+    for c in sheets_write.get_complaints(tab=tab):
         if c.get("row") == row:
             return c
     return None
@@ -1053,7 +1060,7 @@ def _complaint_assign_validate(params, ctx):
         raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     handled_by = params.get("handled_by")
     handled_by = str(handled_by).strip() if handled_by else "קבלה"
-    return {"row": c["row"], "fingerprint": c["fingerprint"], "handled_by": handled_by, "_name": c["name"] or "—", "_details": c["details_short"]}
+    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "handled_by": handled_by, "_name": c["name"] or "—", "_details": c["details_short"]}
 
 
 def _complaint_assign_preview(resolved, ctx):
@@ -1061,15 +1068,15 @@ def _complaint_assign_preview(resolved, ctx):
         "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
         "after": f'{resolved["_name"]}: {resolved["_details"]} — הועבר לטיפול {resolved["handled_by"]}',
         "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"]},
+        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
     }
 
 
 def _complaint_assign_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"])
+    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], assigned_date=time.strftime("%d/%m"), handled_by=resolved["handled_by"])
+    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], assigned_date=time.strftime("%d/%m"), handled_by=resolved["handled_by"])
     return {"row": resolved["row"], "handled_by": resolved["handled_by"]}
 
 
@@ -1081,7 +1088,7 @@ def _complaint_resolve_validate(params, ctx):
         raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     note = params.get("resolution_note")
     note = str(note).strip() if note else "טופל"
-    return {"row": c["row"], "fingerprint": c["fingerprint"], "note": note, "_name": c["name"] or "—", "_details": c["details_short"]}
+    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "note": note, "_name": c["name"] or "—", "_details": c["details_short"]}
 
 
 def _complaint_resolve_preview(resolved, ctx):
@@ -1089,15 +1096,15 @@ def _complaint_resolve_preview(resolved, ctx):
         "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
         "after": f'{resolved["_name"]}: {resolved["_details"]} — טופל ({resolved["note"]})',
         "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"]},
+        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
     }
 
 
 def _complaint_resolve_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"])
+    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], resolution=resolved["note"], resolved_date=time.strftime("%d/%m"))
+    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], resolution=resolved["note"], resolved_date=time.strftime("%d/%m"))
     return {"row": resolved["row"], "resolution": resolved["note"]}
 
 
@@ -1109,7 +1116,7 @@ def _complaint_dismiss_validate(params, ctx):
         raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     reason = params.get("reason")
     reason = str(reason).strip() if reason else "לא פנייה אמיתית — נסגר"
-    return {"row": c["row"], "fingerprint": c["fingerprint"], "reason": reason, "_name": c["name"] or "—", "_details": c["details_short"]}
+    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "reason": reason, "_name": c["name"] or "—", "_details": c["details_short"]}
 
 
 def _complaint_dismiss_preview(resolved, ctx):
@@ -1117,15 +1124,15 @@ def _complaint_dismiss_preview(resolved, ctx):
         "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
         "after": f'{resolved["_name"]}: {resolved["_details"]} — נסגר ({resolved["reason"]})',
         "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"]},
+        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
     }
 
 
 def _complaint_dismiss_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"])
+    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], resolution=resolved["reason"], resolved_date=time.strftime("%d/%m"))
+    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], resolution=resolved["reason"], resolved_date=time.strftime("%d/%m"))
     return {"row": resolved["row"], "resolution": resolved["reason"]}
 
 
@@ -1136,7 +1143,7 @@ def _complaint_edit_details_validate(params, ctx):
     if not _names_match(given_name, c["name"]):
         raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
     details = _require_str(params, "details", "לא צוין תוכן מעודכן לפנייה.")
-    return {"row": c["row"], "fingerprint": c["fingerprint"], "details": details, "_name": c["name"] or "—", "_before_details": c["details_short"]}
+    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "details": details, "_name": c["name"] or "—", "_before_details": c["details_short"]}
 
 
 def _complaint_edit_details_preview(resolved, ctx):
@@ -1144,15 +1151,15 @@ def _complaint_edit_details_preview(resolved, ctx):
         "before": f'{resolved["_name"]}: {resolved["_before_details"]}',
         "after": f'{resolved["_name"]}: {resolved["details"]}',
         "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"]},
+        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
     }
 
 
 def _complaint_edit_details_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"])
+    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], details=resolved["details"])
+    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], details=resolved["details"])
     return {"row": resolved["row"], "details": resolved["details"]}
 
 
@@ -1176,7 +1183,7 @@ def _complaint_create_validate(params, ctx):
     customer_id = params.get("customer_id")
     customer_id = str(customer_id).strip() if customer_id else ""
     topic = params.get("topic")
-    topic = topic if topic in ('חד"כ', "בריכה", "אחר") else "אחר"
+    topic = topic if topic in sheets_write.TOPICS else "אחר"
     return {
         "customer_name": name,
         "customer_phone": sheets_write._format_phone(phone),

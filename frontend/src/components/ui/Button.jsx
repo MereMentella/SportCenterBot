@@ -18,6 +18,12 @@ const VARIANTS = {
     'border border-danger-border bg-surface-raised text-danger hover:bg-danger-bg hover:border-danger disabled:opacity-40 disabled:hover:bg-surface-raised',
   dangerSolid:
     'bg-danger text-white shadow-xs hover:bg-danger-hover disabled:opacity-40',
+  // Complaints' "mark handled" triage button predates this component and
+  // hand-rolled bg-success directly on a raw <button> rather than fighting
+  // the cascade with a className override — this is that treatment, made a
+  // real variant so it's reusable and consistent with dangerSolid's shape.
+  successSolid:
+    'bg-success text-white shadow-xs hover:bg-success-hover disabled:opacity-40',
   dashed:
     'border border-dashed border-border text-ink-subtle hover:border-primary hover:text-primary hover:bg-primary-subtle disabled:opacity-40',
 }

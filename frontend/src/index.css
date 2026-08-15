@@ -11,42 +11,44 @@
  * this pass's leverage.
  */
 @theme {
-  /* Ink — a real neutral ramp, not four shades of blue. The old ramp was
-     saturated blue at every step (#3e87b7 etc.), which is why body copy
-     and labels all read faintly like links. This one is cool slate,
-     genuinely neutral, borrowed from the same family professional SaaS
-     dashboards use (Linear/Stripe-adjacent) rather than tinted. */
-  --color-ink: #101828;
-  --color-ink-muted: #475467;
-  --color-ink-subtle: #667085;
-  --color-ink-faint: #98a2b3;
-  --color-ink-hover: #1d2939;
+  /* Ink — fifth pass, correcting a real miss in pass 4: the logo actually
+     carries two different blues, not one — a dark indigo (hue 224°, e.g.
+     #405aa4) AND a lighter תכלת/sky-cyan (hue 204°, #85c2eb). Pass 4 sampled
+     the indigo and called it "the logo's blue" — wrong half of the logo.
+     This ramp is rebuilt on the sky-cyan hue (204°) at its own sampled
+     saturation (~72%), held constant tier to tier — same structure as pass
+     4, corrected hue. */
+  --color-ink: #0a293d;
+  --color-ink-hover: #0e3a58;
+  --color-ink-muted: #134c72;
+  --color-ink-subtle: #186395;
+  --color-ink-faint: #1e7ab8;
 
-  /* Primary — deep indigo-blue, in the same family as the club's own logo
-     mark (#405aa4) but pulled darker/quieter than the original bright
-     cyan (#21c2f8), which matched nothing the client owns and read as a
-     generic AI-generated accent. Dark enough that white text on it clears
-     WCAG AA with room (~8:1) — every bg-primary button now uses white
-     text uniformly (the old app mixed text-ink/text-white unpredictably,
-     and text-white on the old cyan measured ~2.07:1, a hard failure). */
-  --color-primary: #2f4b99;
-  --color-primary-hover: #24397a;
-  --color-primary-active: #1c2d61;
-  /* Lighter tint for use ON the dark sidebar (--color-ink as a fill reads
-     near-black; the base primary is too dark to read against it) — same
-     hue, adjusted per surface rather than reusing the on-white value. */
-  --color-primary-tint: #7188d6;
-  --color-primary-subtle: #eef1fb;
-  --color-primary-subtle-border: #c9d3f0;
+  /* Primary — the actual תכלת. #85c2eb is the exact sampled swatch, but at
+     73% lightness it can't carry white button text (contrast fails hard).
+     This is the same hue and the same ~72% saturation, only darker — not a
+     different color, the same sky-blue pushed to a lightness solid buttons
+     can actually use. White text clears WCAG AA (~4.8:1, measured). The
+     untouched sample (#85c2eb) is kept below as primary-tint for contexts
+     that don't need to carry text on top of it. */
+  --color-primary: #1d77b4;
+  --color-primary-hover: #186091;
+  --color-primary-active: #12496e;
+  /* The real sample, unmodified — used wherever nothing has to sit on top
+     of it needing contrast (sidebar accents, light fills). */
+  --color-primary-tint: #85c2eb;
+  --color-primary-subtle: #ebf4f9;
+  --color-primary-subtle-border: #c0dbed;
 
-  /* Surfaces & borders — real elevation. The page background is a hair off
-     white (surface) so raised cards (surface-raised, true white + shadow)
-     actually pop instead of every layer being flat #fff-on-#fff. */
-  --color-surface: #f8fafc;
-  --color-surface-sunken: #eef1f5;
+  /* Surfaces & borders — same sky-cyan hue at very high lightness. The page
+     background is a hair off white (surface) so raised cards
+     (surface-raised, true white + shadow) actually pop instead of every
+     layer being flat #fff-on-#fff. */
+  --color-surface: #f0f6f9;
+  --color-surface-sunken: #e5eff5;
   --color-surface-raised: #ffffff;
-  --color-border: #e2e8f0;
-  --color-border-subtle: #edf1f5;
+  --color-border: #d3e3ee;
+  --color-border-subtle: #e2ecf3;
 
   /* Success */
   --color-success: #15803d;
@@ -54,13 +56,15 @@
   --color-success-border: #a6e9c3;
   --color-success-hover: #12692f;
 
-  /* Danger — muted a step down from the original #c6431e; full saturation
-     is reserved for the committed-destruction moment (see the delete pill
-     hover state), not for anything sitting idle on screen. */
-  --color-danger: #b6452b;
-  --color-danger-bg: #fbeee9;
-  --color-danger-border: #eeccbf;
-  --color-danger-hover: #9c3a23;
+  /* Danger — was a muted brick (#b6452b, hue 11°) that read as dull rather
+     than as a warning color. This is #e41b0e — the logo's own dominant red,
+     sampled directly (frontend/src/assets/sportcenter-logo.svg), same
+     principle as the blue retint. White text on it clears WCAG AA with real
+     room (~4.7:1, measured); every bg-danger button uses white text. */
+  --color-danger: #e41b0e;
+  --color-danger-bg: #fdf3f2;
+  --color-danger-border: #f2c3c0;
+  --color-danger-hover: #ac1a11;
 
   /* Warning — was a single token before, producing three different
      ad-hoc warning treatments across the app (Shifts.jsx, MonthlyHours.jsx).
@@ -69,9 +73,13 @@
   --color-warning-bg: #fdf6e8;
   --color-warning-border: #f0ddb0;
 
-  /* Sidebar — the rail now shares --color-ink as its fill (a near-black
-     slate, not a bright navy), so this token is only the idle label color
-     against it. */
+  /* Sidebar — its own fill, independent of --color-ink (which is also the
+     body-text color and can't be tuned separately). Pass 4 used #204696,
+     sampled from the logo but from its indigo half (hue 224°) rather than
+     its תכלת half (hue 204°, see the ink-ramp comment above) — wrong blue.
+     This is the same sky-cyan hue as the rest of pass 5's palette, dark
+     enough to still function as a rail. */
+  --color-sidebar-bg: #0d344f;
   --color-sidebar-text: #b6bfcc;
 
   /* Small categorical accent set — nav dots, one per section, no other
@@ -134,7 +142,13 @@
   --shadow-sm: 0 1px 3px rgba(16, 24, 40, 0.08), 0 1px 2px rgba(16, 24, 40, 0.04);
   --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08), 0 2px 4px rgba(16, 24, 40, 0.04);
   --shadow-lg: 0 12px 28px rgba(16, 24, 40, 0.14), 0 4px 8px rgba(16, 24, 40, 0.06);
-  --shadow-focus: 0 0 0 4px rgba(47, 75, 153, 0.14);
+  /* rgb(29,119,180) = --color-primary (#1d77b4) — CSS can't reference a
+     custom property inside rgba()'s alpha channel, so this is a literal
+     copy that must be kept in sync by hand whenever --color-primary moves.
+     It drifted once already (still matched the original #2f4b99 through two
+     full retints) and every focused input/select silently showed a
+     mismatched ring color as a result. */
+  --shadow-focus: 0 0 0 4px rgba(29, 119, 180, 0.14);
 
   /* Motion — the easing curve already lived, hardcoded, inside
      useSortable.js. Promoted here so the rest of the app can match the

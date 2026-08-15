@@ -100,6 +100,12 @@ const PATHS = {
   chevronRight: <path d="M9.2 5.8 15.4 12l-6.2 6.2" />,
   chevronDown: <path d="M5.8 9.2 12 15.4l6.2-6.2" />,
   pencil: <path d="M4 20h4.2L19 9.2a2.97 2.97 0 0 0-4.2-4.2L4 15.8V20z" />,
+  copy: (
+    <>
+      <path d="M9.5 9.5h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z" />
+      <path d="M5.5 14.5h-1a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+    </>
+  ),
 }
 
 export default function Icon({ name, className = 'h-4 w-4', strokeWidth = 1.7 }) {

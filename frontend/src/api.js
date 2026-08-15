@@ -20,9 +20,35 @@ export const createNotice = (notice) => request('/notices', { method: 'POST', bo
 export const updateNotice = (id, patch) => request(`/notices/${id}`, { method: 'PATCH', body: JSON.stringify(patch) })
 export const deleteNotice = (id) => request(`/notices/${id}`, { method: 'DELETE' })
 
-export const getComplaints = () => request('/complaints')
-export const updateComplaint = (row, patch) => request(`/complaints/${row}`, { method: 'PATCH', body: JSON.stringify(patch) })
-export const editComplaintDetails = (row, details) => updateComplaint(row, { action: 'edit', details })
+export const getComplaintMonths = () => request('/complaints/months')
+
+// scope='month' (default) + no month = today's tab, byte-identical to the
+// original no-arg getComplaints(). scope='all' reads every month in one
+// request — what search needs, since it always spans every month.
+export const getComplaints = (scope = 'month', month) => {
+  const params = new URLSearchParams()
+  if (scope) params.set('scope', scope)
+  if (month) params.set('month', month)
+  return request(`/complaints?${params.toString()}`)
+}
+
+export const updateComplaint = (row, patch, month) =>
+  request(`/complaints/${row}${month ? `?month=${encodeURIComponent(month)}` : ''}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  })
+export const editComplaintDetails = (row, details, month) => updateComplaint(row, { action: 'edit', details }, month)
+export const updateComplaintFields = (row, fields, month) => updateComplaint(row, { action: 'update', fields }, month)
+
+export const createComplaint = (body) => request('/complaints', { method: 'POST', body: JSON.stringify(body) })
+
+export const deleteComplaint = (row, month, expect) => {
+  const params = new URLSearchParams()
+  if (month) params.set('month', month)
+  if (expect) params.set('expect', expect)
+  const qs = params.toString()
+  return request(`/complaints/${row}${qs ? `?${qs}` : ''}`, { method: 'DELETE' })
+}
 
 export const getSchedule = () => request('/schedule')
 export const saveSchedule = (schedule) => request('/schedule', { method: 'PUT', body: JSON.stringify(schedule) })
