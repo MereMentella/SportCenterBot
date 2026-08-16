@@ -1,0 +1,78 @@
+{
+  "hebrew_month": "ספטמבר",
+  "year": 2026,
+  "start_date": "2026-09-01",
+  "end_date": "2026-09-30",
+  "weekly_defaults": {
+    "0": {
+      "pool": "06:00-22:00",
+      "gym": "06:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "1": {
+      "pool": "06:00-22:00",
+      "gym": "06:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "2": {
+      "pool": "06:00-22:00",
+      "gym": "06:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "3": {
+      "pool": "06:00-22:00",
+      "gym": "06:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "4": {
+      "pool": "06:00-17:00",
+      "gym": "06:00-18:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "5": {
+      "pool": "08:00-17:00",
+      "gym": "08:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    },
+    "6": {
+      "pool": "06:00-22:00",
+      "gym": "06:00-22:00",
+      "announcements": null,
+      "separate": null,
+      "events": null
+    }
+  },
+  "exceptions": {
+    "2026-09-12": {
+      "closed": true,
+      "announcements": [
+        {
+          "label": "ראש השנה - המרכז סגור"
+        }
+      ],
+      "separate": null,
+      "events": null
+    },
+    "2026-09-06": {
+      "separate": [
+        {
+          "label": "נשים",
+          "time": "14:00-16:00"
+        }
+      ]
+    }
+  },
+  "version": 2
+}

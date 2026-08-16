@@ -127,6 +127,22 @@
   --color-dirty-bg: #fdf6e8;
   --color-dirty-border: #f0ddb0;
 
+  /* Complaint row colors — Sheets-style cell background tints, staff-facing
+     grouping only (no semantic meaning the app itself reads). Background
+     tint only, no separate text/border tokens: ink stays the default body
+     color on all eight, same as a colored Sheets cell keeps its text black.
+     Picked to sit clearly apart from every *semantic* color already in this
+     file (danger red, warning/dirty amber, suggestion violet) so a colored
+     row is never mistaken for a status. */
+  --color-row-orange: #fdead2;
+  --color-row-yellow: #fbf3b9;
+  --color-row-green: #e3f6e8;
+  --color-row-blue: #e3f1fa;
+  --color-row-red: #fce0dd;
+  --color-row-purple: #f2e7fb;
+  --color-row-pink: #fce8f0;
+  --color-row-gray: #eef0f2;
+
   /* Radius scale — replaces the undeclared rounded-[10px] magic number
      (3 call sites) and the inline borderRadius:10 override that used to
      live on KnowledgeBase.jsx's suggestion-outlined card. */

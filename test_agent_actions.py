@@ -474,6 +474,29 @@ def test_complaint_resolve_apply_writes_resolution(fake_complaints):
     assert calls[-1][1]["resolution"] == "טופל בטלפון"
 
 
+def test_complaint_assign_apply_writes_assigned_to_not_a_date(fake_complaints):
+    """assigned_to holds a name (who it was passed to) — repurposed 08-16
+    from a date column that duplicated date_raised. Regression guard against
+    silently reverting to a timestamp stamp."""
+    rows, calls = fake_complaints
+    a = action("complaint_assign")
+    entries, allowed = _complaint_ctx(rows)
+    resolved = a.validate({"complaint_index": 0, "customer_name": "בדיקה", "assigned_to": "רונית"}, (entries, allowed))
+    a.apply(resolved)
+    assert calls[-1][0] == 5
+    assert calls[-1][1]["assigned_to"] == "רונית"
+    assert "assigned_date" not in calls[-1][1]
+
+
+def test_complaint_assign_apply_defaults_to_reception(fake_complaints):
+    rows, calls = fake_complaints
+    a = action("complaint_assign")
+    entries, allowed = _complaint_ctx(rows)
+    resolved = a.validate({"complaint_index": 0, "customer_name": "בדיקה"}, (entries, allowed))
+    a.apply(resolved)
+    assert calls[-1][1]["assigned_to"] == "קבלה"
+
+
 def test_complaint_resolve_rejects_name_mismatch(fake_complaints):
     """The core guard against the misrouting hazard: an index that's
     technically 'allowed' (it was shown to the model) but paired with a

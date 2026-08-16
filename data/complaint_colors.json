@@ -1,0 +1,22 @@
+{
+  "manual": {
+    "אוגוסט 26": {
+      "2": "blue"
+    }
+  },
+  "rules": [
+    {
+      "id": "35650844",
+      "color": "blue",
+      "label": "פניות לברוך",
+      "conditions": [
+        {
+          "field": "assigned_to",
+          "op": "equals",
+          "value": "ברוך"
+        }
+      ],
+      "created": "2026-08-16 13:44"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { PendingProposalProvider, prefersReducedMotion } from './PendingProposalContext'
 import Header from './components/Header'
 import Sidebar from './components/Sidebar'
@@ -10,6 +10,7 @@ import MonthlyHours from './components/sections/MonthlyHours'
 import SpecialInstructions from './components/sections/SpecialInstructions'
 import Shifts from './components/sections/Shifts'
 import { navItems } from './data/dashboardData'
+import { prefetchCurrentMonthComplaints } from './complaintsPrefetch'
 
 const sections = {
   kb: KnowledgeBase,
@@ -29,6 +30,14 @@ export default function Dashboard() {
   const [agentSessionId, setAgentSessionId] = useState(null)
 
   const ActiveSection = sections[activeSection]
+
+  // Starts loading פניות ציבור's current month the moment the app opens —
+  // regardless of which tab is active — so it's already in flight (often
+  // already resolved) by the time staff click into that tab, instead of
+  // only starting once Complaints.jsx itself mounts (see complaintsPrefetch.js).
+  useEffect(() => {
+    prefetchCurrentMonthComplaints().catch(() => {})
+  }, [])
 
   function handleApplied(section) {
     if (section) setActiveSection(section)
@@ -51,7 +60,7 @@ export default function Dashboard() {
             sessionId={agentSessionId}
             onSessionId={setAgentSessionId}
           />
-          <div className="flex-1 overflow-y-auto px-8 pb-10 pt-7">
+          <div className="flex-1 overflow-y-auto ps-4 pe-8 pb-10 pt-7">
             <div
               key={`${activeSection}-${dataVersion}`}
               className={prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'}

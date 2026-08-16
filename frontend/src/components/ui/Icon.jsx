@@ -106,6 +106,14 @@ const PATHS = {
       <path d="M5.5 14.5h-1a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
     </>
   ),
+  // Complaints' color-rules manager (08-16) — a tag/label shape, since a
+  // rule is essentially a named category applied to matching rows.
+  tag: (
+    <>
+      <path d="M11.3 4H6.5a2.5 2.5 0 0 0-2.5 2.5v4.8c0 .66.26 1.3.73 1.77l8.7 8.7a2.5 2.5 0 0 0 3.54 0l4.8-4.8a2.5 2.5 0 0 0 0-3.54l-8.7-8.7A2.5 2.5 0 0 0 11.3 4z" />
+      <path d="M8.8 8.8h.01" />
+    </>
+  ),
 }
 
 export default function Icon({ name, className = 'h-4 w-4', strokeWidth = 1.7 }) {

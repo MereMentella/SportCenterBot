@@ -28,6 +28,7 @@ from pydantic import BaseModel
 import agent
 import agent_context
 import bot_core
+import complaint_colors
 import drive_sync
 import kb_render
 import notices_render
@@ -585,6 +586,7 @@ class ComplaintCreate(BaseModel):
     topic: str = "אחר"
     date: str  # ISO "YYYY-MM-DD" — the only place a year exists; column D has none
     logged_by: str | None = None
+    assigned_to: str = ""
 
 
 # Registered before /api/complaints/{row} — same reasoning as the schedule
@@ -632,6 +634,7 @@ async def create_complaint(body: ComplaintCreate):
             details=body.details,
             topic=body.topic,
             logged_by=body.logged_by,
+            assigned_to=body.assigned_to,
         )
     except Exception as e:
         logger.error(f"Failed to create complaint: {e}")
@@ -644,7 +647,7 @@ async def patch_complaint(row: int, body: ComplaintAction, month: str | None = N
     try:
         tab = sheets_write.tab_for_key(month) if month else None
         if body.action == "assign":
-            sheets_write.update_complaint(row, tab=tab, assigned_date=today, handled_by=body.handled_by or "קבלה")
+            sheets_write.update_complaint(row, tab=tab, assigned_to=body.handled_by or "קבלה")
         elif body.action == "handled":
             sheets_write.update_complaint(row, tab=tab, resolution=body.note or "טופל", resolved_date=today)
         elif body.action == "dismiss":
@@ -692,9 +695,90 @@ async def delete_complaint(row: int, month: str | None = None, expect: str | Non
         if expect is not None and agent_context.fingerprint_complaint(current) != expect:
             raise HTTPException(status_code=409, detail="המידע השתנה מאז הבקשה — רענן ונסה שוב")
         sheets_write.delete_complaint_row(tab, row)
+        # The sheet just shifted every row below `row` up by one — any
+        # manual row color keyed to this tab needs to follow, or it drifts
+        # onto whatever complaint lands on the old row number next.
+        colors = complaint_colors.load()
+        complaint_colors.shift_after_delete(colors, tab, row)
+        complaint_colors.save(colors)
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Failed to delete complaint row {row}: {e}")
         raise HTTPException(status_code=502, detail="Could not write to the פניות ציבור sheet. Check the server log.")
+    return {"status": "ok"}
+
+
+# Direct CRUD for the UI's own color controls (08-16: color picker on
+# create/edit, the rules-manager dialog) — none of this needs a round trip
+# through the agent. What stays agent-only (see agent_actions.py's
+# complaint_color_rows/_rule) is *picking which rows/condition* — the free-
+# text judgment over resolution/assigned_to that only the model can do.
+# Once a color or a rule already exists, setting/editing/removing it is
+# plain CRUD like every other direct endpoint in this file.
+@app.get("/api/complaints/colors")
+async def get_complaint_colors():
+    return complaint_colors.load()
+
+
+class ComplaintColorSet(BaseModel):
+    month_tab: str
+    row: int
+    color: str | None = None  # None/"" clears any manual color on this row
+
+
+@app.put("/api/complaints/colors/manual")
+async def set_complaint_color(body: ComplaintColorSet):
+    data = complaint_colors.load()
+    if body.color:
+        if body.color not in complaint_colors.COLORS:
+            raise HTTPException(status_code=400, detail=f"color must be one of {complaint_colors.COLORS}")
+        complaint_colors.set_manual(data, body.month_tab, body.row, body.color)
+    else:
+        complaint_colors.clear_manual(data, body.month_tab, body.row)
+    complaint_colors.save(data)
+    return {"status": "ok"}
+
+
+class ComplaintColorCondition(BaseModel):
+    field: str
+    op: str
+    value: str = ""
+
+
+class ComplaintColorRulePatch(BaseModel):
+    color: str
+    label: str
+    conditions: list[ComplaintColorCondition]
+
+
+@app.patch("/api/complaints/colors/rules/{rule_id}")
+async def update_complaint_color_rule(rule_id: str, body: ComplaintColorRulePatch):
+    data = complaint_colors.load()
+    rule = next((r for r in data["rules"] if r["id"] == rule_id), None)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found")
+    if body.color not in complaint_colors.COLORS:
+        raise HTTPException(status_code=400, detail=f"color must be one of {complaint_colors.COLORS}")
+    if not body.conditions:
+        raise HTTPException(status_code=400, detail="conditions must not be empty")
+    conditions = [c.model_dump() for c in body.conditions]
+    for c in conditions:
+        if c["op"] not in complaint_colors.OPS:
+            raise HTTPException(status_code=400, detail=f"op must be one of {complaint_colors.OPS}")
+    rule["color"] = body.color
+    rule["label"] = body.label
+    rule["conditions"] = conditions
+    complaint_colors.save(data)
+    return rule
+
+
+@app.delete("/api/complaints/colors/rules/{rule_id}")
+async def delete_complaint_color_rule(rule_id: str):
+    data = complaint_colors.load()
+    remaining = [r for r in data["rules"] if r["id"] != rule_id]
+    if len(remaining) == len(data["rules"]):
+        raise HTTPException(status_code=404, detail="Rule not found")
+    data["rules"] = remaining
+    complaint_colors.save(data)
     return {"status": "ok"}

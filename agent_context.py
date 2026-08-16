@@ -218,6 +218,14 @@ def complaints(open_only=True):
             "date_raised": c.get("date_raised", ""),
             "status": "טופל" if c.get("resolution") else "פתוח",
             "fingerprint": fingerprint_complaint(c),
+            # Free-text fields no existing caller reads (render_complaint_lines
+            # below ignores them) — added for the row-coloring actions, which
+            # need real judgment over e.g. "assigned to רונית מהנהלת חשבונות"
+            # (that phrase typically lives in resolution/assigned_to, not
+            # name/details). Harmless to carry on every entry.
+            "assigned_to": c.get("assigned_to", ""),
+            "handled_by": c.get("handled_by", ""),
+            "resolution": c.get("resolution", ""),
         })
     return out
 

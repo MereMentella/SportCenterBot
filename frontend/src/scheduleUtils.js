@@ -27,6 +27,58 @@ export function parseEntries(text) {
     })
 }
 
+// ---------- week-alternating רחצה נפרדת (v2.1) ----------
+// Mirrors schedule_render.week_parity / effective_weekday_default exactly —
+// same Sunday-alignment, same floor-based parity — so the dashboard and the
+// bot's rendered text never disagree about which week is "week A". Takes
+// ISO date STRINGS rather than Date objects deliberately: this file's
+// callers mix local-Date iteration (MonthlyHours.jsx's daysInRange) with
+// UTC-Date iteration (weekBlocksUTC below), and parsing fresh via
+// toUTCDate() here sidesteps that ambiguity instead of trusting whichever
+// flavor of Date the caller happens to hold.
+
+// 0 = week A, 1 = week B, relative to anchorIso (an ISO date of some Sunday
+// defined to be week A). JS's % can return negative for a negative
+// dividend, unlike Python's floor modulo — normalized back into {0,1} so
+// dates before the anchor still resolve correctly.
+export function weekParity(dateIso, anchorIso) {
+  if (!anchorIso) return 0
+  const date = toUTCDate(dateIso)
+  const sunday = addUTCDays(date, -date.getUTCDay())
+  const anchor = toUTCDate(anchorIso)
+  const anchorSunday = addUTCDays(anchor, -anchor.getUTCDay())
+  const weeks = Math.floor((sunday - anchorSunday) / (7 * 86400000))
+  return ((weeks % 2) + 2) % 2
+}
+
+const GENDER_MIRROR = { 'גברים': 'נשים', 'נשים': 'גברים' }
+
+// Swaps גברים/נשים in each entry's label, times and any non-gender label
+// untouched — "week B is week A with the genders swapped," computed
+// instead of requiring a second hand-typed copy. Matches
+// schedule_render._mirror_gender_entries exactly.
+export function mirrorGenderEntries(entries) {
+  return (entries || []).map((e) => ({ ...e, label: GENDER_MIRROR[e.label] || e.label }))
+}
+
+// The weekday's default, with `separate` resolved for whichever of the two
+// alternating weeks dateIso falls on (2026-08-16: alternation is now the
+// automatic default, not opt-in) — see schedule_render.effective_weekday_default
+// for the full rule and the Python twin this mirrors exactly. `separate`
+// (week A) and `separate_b` (week B) are two independently stored slots;
+// whichever the current week points at wins if explicitly set, else falls
+// back to a live mirror of the other slot. No anchor at all means no
+// alternation: `separate` applies every week, exactly as before v2.1.
+export function effectiveWeekdayDefault(weekdayDefault, dateIso, anchorIso) {
+  const isB = weekParity(dateIso, anchorIso) === 1
+  let primary = isB ? weekdayDefault?.separate_b : weekdayDefault?.separate
+  if (primary == null) {
+    const other = isB ? weekdayDefault?.separate : weekdayDefault?.separate_b
+    primary = other != null ? mirrorGenderEntries(other) : null
+  }
+  return primary != null ? { ...weekdayDefault, separate: primary } : weekdayDefault
+}
+
 // Merges a weekday default with any exception override for display — same
 // inherit/explicit-empty rule as schedule_render._resolve_day (Python): a
 // category key absent from the exception inherits the default; present

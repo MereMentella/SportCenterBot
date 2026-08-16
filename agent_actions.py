@@ -51,6 +51,7 @@ import time
 
 import agent_context
 import bot_core
+import complaint_colors
 import kb_render
 import notices_render
 import roster_render
@@ -790,11 +791,12 @@ def _day_before_after(resolved, ctx, new_entry):
     month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
     weekly_defaults = month.get("weekly_defaults", {})
     exceptions = month.get("exceptions", {})
+    anchor_iso = month.get("alternation_anchor")
 
-    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions, anchor_iso)
     hypothetical = dict(exceptions)
     hypothetical[resolved["date"]] = new_entry
-    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical)
+    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical, anchor_iso)
 
     weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
     day_label = f'יום {weekday_name} {resolved["date"]}'
@@ -844,9 +846,10 @@ def _schedule_day_reset_preview(resolved, ctx):
     month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
     weekly_defaults = month.get("weekly_defaults", {})
     exceptions = month.get("exceptions", {})
+    anchor_iso = month.get("alternation_anchor")
 
-    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
-    after_state = schedule_render._resolve_day(date, weekly_defaults, {k: v for k, v in exceptions.items() if k != resolved["date"]})
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions, anchor_iso)
+    after_state = schedule_render._resolve_day(date, weekly_defaults, {k: v for k, v in exceptions.items() if k != resolved["date"]}, anchor_iso)
 
     weekday_name = bot_core._HEBREW_WEEKDAYS[resolved["_weekday"]]
     day_label = f'יום {weekday_name} {resolved["date"]}'
@@ -980,13 +983,14 @@ def _schedule_day_entry_set_preview(resolved, ctx):
     month = _ctx_month_by_key(ctx, resolved["_month_key"]) or {}
     weekly_defaults = month.get("weekly_defaults", {})
     exceptions = month.get("exceptions", {})
+    anchor_iso = month.get("alternation_anchor")
 
-    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions)
+    before_state = schedule_render._resolve_day(date, weekly_defaults, exceptions, anchor_iso)
     existing_entry = dict(exceptions.get(resolved["date"], {}))
     existing_entry[resolved["key"]] = resolved["entries"]
     hypothetical = dict(exceptions)
     hypothetical[resolved["date"]] = existing_entry
-    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical)
+    after_state = schedule_render._resolve_day(date, weekly_defaults, hypothetical, anchor_iso)
 
     def render_category(state):
         entries = state.get(resolved["key"]) or []
@@ -1058,15 +1062,15 @@ def _complaint_assign_validate(params, ctx):
     given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
     if not _names_match(given_name, c["name"]):
         raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
-    handled_by = params.get("handled_by")
-    handled_by = str(handled_by).strip() if handled_by else "קבלה"
-    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "handled_by": handled_by, "_name": c["name"] or "—", "_details": c["details_short"]}
+    assigned_to = params.get("assigned_to")
+    assigned_to = str(assigned_to).strip() if assigned_to else "קבלה"
+    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "assigned_to": assigned_to, "_name": c["name"] or "—", "_details": c["details_short"]}
 
 
 def _complaint_assign_preview(resolved, ctx):
     return {
         "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
-        "after": f'{resolved["_name"]}: {resolved["_details"]} — הועבר לטיפול {resolved["handled_by"]}',
+        "after": f'{resolved["_name"]}: {resolved["_details"]} — הועבר לטיפול {resolved["assigned_to"]}',
         "warnings": [],
         "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
     }
@@ -1076,8 +1080,8 @@ def _complaint_assign_apply(resolved):
     current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], assigned_date=time.strftime("%d/%m"), handled_by=resolved["handled_by"])
-    return {"row": resolved["row"], "handled_by": resolved["handled_by"]}
+    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], assigned_to=resolved["assigned_to"])
+    return {"row": resolved["row"], "assigned_to": resolved["assigned_to"]}
 
 
 def _complaint_resolve_validate(params, ctx):
@@ -1221,6 +1225,300 @@ def _complaint_create_apply(resolved):
         # rather than trusting a row that isn't actually in the Sheet yet.
         raise ValueError(f"הפנייה לא נשמרה בגיליון בפועל ({detail}) — יש לבדוק ולנסות שוב.")
     return {"customer_name": resolved["customer_name"], "logged": True}
+
+
+# ============================================================
+# complaint_color_rows / complaint_color_rule / complaint_color_clear
+#
+# App-side row coloring (08-16, see complaint_colors.py — colors never touch
+# the Sheet). Two ways to color, matching how the request actually shapes up:
+#
+# - complaint_color_rows: a small, specific, hand-picked set the model has to
+#   actually read and judge ("the pool complaint and the one about the
+#   shower") — gets a real context of every complaint in the CURRENT month,
+#   full fields including resolution/assigned_to/handled_by (not the
+#   relevance-shortlisted top-15 the single-row mutators above use — that
+#   shortlist ranks by name/details text, which is useless for "everyone
+#   passed to רונית" since that phrase lives in resolution, not the name).
+#   Scoped to one month specifically so this context never risks the
+#   token-budget mistake documented in agent.py's own docstring.
+#
+# - complaint_color_rule: anything expressible as "field CONTAINS/EQUALS
+#   value" ("everyone assigned to הנהלת חשבונות", "the pool complaints") —
+#   the model never needs to see any rows at all here. It proposes a
+#   condition; Python matches it against live data for the preview/apply,
+#   the same "model never authors, code computes" split as every other
+#   action in this file. This is what actually scales to "all visible
+#   months" or "forever" without ever growing the prompt.
+#
+# complaint_color_clear undoes either kind by the same two paths.
+# ============================================================
+
+_COLOR_LABELS = {
+    "orange": "כתום", "yellow": "צהוב", "green": "ירוק", "blue": "כחול",
+    "red": "אדום", "purple": "סגול", "pink": "ורוד", "gray": "אפור",
+}
+
+# Free-text fields worth conditioning/judging on. Deliberately excludes
+# date_raised/resolved_date (not useful for grouping) and row/tab/key
+# (structural, not content).
+COMPLAINT_COLOR_FIELDS = (
+    "customer_name", "customer_id", "customer_phone", "topic",
+    "details", "resolution", "assigned_to", "handled_by",
+)
+
+_SCOPE_LABEL = {
+    "current_month": "בחודש הנוכחי",
+    "all_visible": "בכל החודשים המוצגים",
+    "forever": "כברירת מחדל קבועה מעכשיו",
+}
+
+
+def _color_norm(s):
+    """Same folding convention as _names_match's norm() — kept separate
+    since this one also needs to match complaint_colors.py's own semantics
+    (conditions saved here are later re-evaluated client-side in
+    Complaints.jsx's conditionMatches, which normalizes identically)."""
+    return re.sub(r"\s+", " ", (s or "").strip()).casefold()
+
+
+def _condition_matches(complaint, field, op, value):
+    field_val = _color_norm(complaint.get(field, ""))
+    if op == "not_empty":
+        return bool(field_val)
+    val = _color_norm(value)
+    return field_val == val if op == "equals" else val in field_val
+
+
+def _ctx_complaints_current_month_full(msg):
+    """Every complaint in the current month, open or closed, full fields —
+    not the shortlisted top-15 (see module docstring above). Re-indexed
+    0..N-1 over just this subset so the indices shown to the model are
+    contiguous, not sparse leftovers from the unfiltered list."""
+    all_c = agent_context.complaints(open_only=False)
+    current_tab = sheets_write.current_tab()
+    entries = [c for c in all_c if c["tab"] == current_tab]
+    for i, c in enumerate(entries):
+        c["index"] = i
+    return entries, {c["index"] for c in entries}
+
+
+def _render_complaints_color_ctx(ctx):
+    entries, _ = ctx
+    if not entries:
+        return "(אין פניות בחודש הנוכחי)"
+    return "\n".join(
+        f'{c["index"]} | {c["name"] or "—"} | {c["phone"] or "—"} | {c["topic"] or "אחר"} | {c["status"]} | '
+        f'הועבר לטיפול: {c["assigned_to"] or "—"} | טופל ע"י: {c["handled_by"] or "—"} | '
+        f'אופן טיפול: {c["resolution"] or "—"} | {c["details_short"]}'
+        for c in entries
+    )
+
+
+def _parse_index_list(params, hint):
+    raw = _require_str(params, "indices", hint)
+    try:
+        idxs = [int(x.strip()) for x in raw.split(",") if x.strip() != ""]
+    except ValueError:
+        raise AgentValidationError("רשימת האינדקסים לא תקינה — יש לציין מספרים מופרדים בפסיק.")
+    if not idxs:
+        raise AgentValidationError(hint)
+    return idxs
+
+
+def _pick_by_index(idxs, entries, allowed):
+    picked = []
+    for idx in idxs:
+        if idx not in allowed:
+            raise AgentValidationError("אחד מהאינדקסים שצוינו לא קיים ברשימה שהוצגה.")
+        item = next((e for e in entries if e["index"] == idx), None)
+        if item is None:
+            raise AgentValidationError("אחד מהאינדקסים שצוינו לא קיים ברשימה שהוצגה.")
+        picked.append(item)
+    return picked
+
+
+def _complaint_color_rows_validate(params, ctx):
+    entries, allowed = ctx
+    idxs = _parse_index_list(params, "לא צוינו פניות לצביעה.")
+    picked = _pick_by_index(idxs, entries, allowed)
+    color = params.get("color")
+    if color not in complaint_colors.COLORS:
+        raise AgentValidationError(f'צבע לא מוכר: "{color}".')
+    return {"picked": picked, "color": color}
+
+
+def _complaint_color_rows_preview(resolved, ctx):
+    names = ", ".join(c["name"] or "—" for c in resolved["picked"])
+    n = len(resolved["picked"])
+    return {
+        "before": f'{n} פניות ללא צביעה חדשה',
+        "after": f'{n} פניות יסומנו בצבע {_COLOR_LABELS[resolved["color"]]}: {names}',
+        "warnings": [],
+        "anchor": {"kind": "complaint_color_rows"},
+    }
+
+
+def _complaint_color_rows_apply(resolved):
+    data = complaint_colors.load()
+    for c in resolved["picked"]:
+        complaint_colors.set_manual(data, c["tab"], c["row"], resolved["color"])
+    complaint_colors.save(data)
+    return {"count": len(resolved["picked"]), "color": resolved["color"]}
+
+
+def _matching_complaints(conditions, scope):
+    """scope="forever" is handled by the caller (a rule doesn't snapshot a
+    match set, it's re-evaluated live client-side) — this only ever
+    computes an actual row set for current_month/all_visible, which is what
+    apply() persists as one-off manual colors."""
+    all_c = agent_context.complaints(open_only=False)
+    if scope == "current_month":
+        current_tab = sheets_write.current_tab()
+        all_c = [c for c in all_c if c["tab"] == current_tab]
+    return [c for c in all_c if all(_condition_matches(c, cond["field"], cond["op"], cond["value"]) for cond in conditions)]
+
+
+def _build_color_conditions(params):
+    field = _require_str(params, "field", "לא צוין שדה להתאמה.")
+    if field not in COMPLAINT_COLOR_FIELDS:
+        raise AgentValidationError(f'שדה לא מוכר: "{field}". אפשר: {", ".join(COMPLAINT_COLOR_FIELDS)}.')
+    op = params.get("op")
+    if op not in complaint_colors.OPS:
+        raise AgentValidationError(f'סוג התאמה לא מוכר: "{op}".')
+    value = params.get("value")
+    if op != "not_empty" and not (isinstance(value, str) and value.strip()):
+        raise AgentValidationError("לא צוין ערך להתאמה.")
+    conditions = [{"field": field, "op": op, "value": (value or "").strip()}]
+
+    field2 = params.get("field2")
+    if field2:
+        if field2 not in COMPLAINT_COLOR_FIELDS:
+            raise AgentValidationError(f'שדה לא מוכר: "{field2}".')
+        op2 = params.get("op2")
+        if op2 not in complaint_colors.OPS:
+            raise AgentValidationError(f'סוג התאמה לא מוכר: "{op2}".')
+        value2 = params.get("value2")
+        if op2 != "not_empty" and not (isinstance(value2, str) and value2.strip()):
+            raise AgentValidationError("לא צוין ערך להתאמה עבור התנאי השני.")
+        conditions.append({"field": field2, "op": op2, "value": (value2 or "").strip()})
+    return conditions
+
+
+def _complaint_color_rule_validate(params, ctx):
+    conditions = _build_color_conditions(params)
+    color = params.get("color")
+    if color not in complaint_colors.COLORS:
+        raise AgentValidationError(f'צבע לא מוכר: "{color}".')
+    label = _require_str(params, "label", "לא צוין שם קצר לכלל (לתצוגה).")
+    scope = params.get("scope")
+    if scope not in _SCOPE_LABEL:
+        raise AgentValidationError(
+            "לא ברור ההיקף — לחודש הנוכחי בלבד, לכל החודשים המוצגים, או כברירת מחדל קבועה מעכשיו? יש לשאול לפני שממשיכים."
+        )
+    matches = _matching_complaints(conditions, "all_visible" if scope == "forever" else scope)
+    return {"conditions": conditions, "color": color, "label": label, "scope": scope, "matches": matches}
+
+
+def _complaint_color_rule_preview(resolved, ctx):
+    n = len(resolved["matches"])
+    sample = ", ".join((c["name"] or "—") for c in resolved["matches"][:5])
+    more = f" ועוד {n - 5}" if n > 5 else ""
+    cond_label = " וגם ".join(
+        (f'{c["field"]} לא ריק' if c["op"] == "not_empty" else f'{c["field"]} {c["op"]} "{c["value"]}"')
+        for c in resolved["conditions"]
+    )
+    warnings = []
+    if n == 0:
+        warnings.append(
+            "לא נמצאו פניות תואמות כרגע — הכלל עדיין יישמר ויחול על פניות עתידיות." if resolved["scope"] == "forever"
+            else "לא נמצאו פניות תואמות כרגע."
+        )
+    return {
+        "before": "אין צביעה",
+        "after": (
+            f'{n} פניות יסומנו בצבע {_COLOR_LABELS[resolved["color"]]} ({cond_label}), {_SCOPE_LABEL[resolved["scope"]]}'
+            + (f' — לדוגמה: {sample}{more}' if n else '')
+        ),
+        "warnings": warnings,
+        "anchor": {"kind": "complaint_color_rule"},
+    }
+
+
+def _complaint_color_rule_apply(resolved):
+    data = complaint_colors.load()
+    if resolved["scope"] == "forever":
+        rule = complaint_colors.new_rule(resolved["color"], resolved["label"], resolved["conditions"])
+        data["rules"].append(rule)
+    else:
+        # Re-checked fresh against live data rather than trusting the
+        # validate-time snapshot, in case complaints changed between
+        # propose and approve — same staleness instinct as every mutator
+        # above, just re-deriving a set instead of re-fingerprinting a row.
+        for c in _matching_complaints(resolved["conditions"], resolved["scope"]):
+            complaint_colors.set_manual(data, c["tab"], c["row"], resolved["color"])
+    complaint_colors.save(data)
+    return {"scope": resolved["scope"], "count": len(resolved["matches"])}
+
+
+def _ctx_complaint_color_clear(msg):
+    entries, allowed = _ctx_complaints_current_month_full(msg)
+    return {"entries": entries, "allowed": allowed, "rules": complaint_colors.load()["rules"]}
+
+
+def _render_complaint_color_clear_ctx(ctx):
+    rows_block = _render_complaints_color_ctx((ctx["entries"], ctx["allowed"]))
+    if ctx["rules"]:
+        rules_block = "\n".join(f'"{r["label"]}" — צבע {_COLOR_LABELS[r["color"]]}' for r in ctx["rules"])
+    else:
+        rules_block = "(אין כללי צביעה פעילים)"
+    return f"פניות החודש הנוכחי (לצביעה ידנית):\n{rows_block}\n\nכללי צביעה פעילים (לביטול):\n{rules_block}"
+
+
+def _complaint_color_clear_validate(params, ctx):
+    target = params.get("target")
+    if target == "rows":
+        idxs = _parse_index_list(params, "לא צוינו פניות להסרת צבע.")
+        picked = _pick_by_index(idxs, ctx["entries"], ctx["allowed"])
+        return {"target": "rows", "picked": picked}
+    if target == "rule":
+        label = _require_str(params, "rule_label", "לא צוין שם הכלל לביטול.")
+        rule = next((r for r in ctx["rules"] if _names_match(label, r["label"])), None)
+        if rule is None:
+            raise AgentValidationError("לא נמצא כלל תואם לביטול ברשימת הכללים הפעילים.")
+        return {"target": "rule", "rule": rule}
+    raise AgentValidationError("לא צוין האם להסיר צבע מפניות ספציפיות או לבטל כלל.")
+
+
+def _complaint_color_clear_preview(resolved, ctx):
+    if resolved["target"] == "rows":
+        names = ", ".join(c["name"] or "—" for c in resolved["picked"])
+        n = len(resolved["picked"])
+        return {
+            "before": f"{n} פניות צבועות",
+            "after": f"הצבע יוסר מ-{n} פניות: {names}",
+            "warnings": [],
+            "anchor": {"kind": "complaint_color_clear"},
+        }
+    rule = resolved["rule"]
+    return {
+        "before": f'כלל פעיל: "{rule["label"]}" (צבע {_COLOR_LABELS[rule["color"]]})',
+        "after": f'הכלל "{rule["label"]}" יבוטל',
+        "warnings": [],
+        "anchor": {"kind": "complaint_color_clear"},
+    }
+
+
+def _complaint_color_clear_apply(resolved):
+    data = complaint_colors.load()
+    if resolved["target"] == "rows":
+        for c in resolved["picked"]:
+            complaint_colors.clear_manual(data, c["tab"], c["row"])
+        complaint_colors.save(data)
+        return {"cleared_rows": len(resolved["picked"])}
+    data["rules"] = [r for r in data["rules"] if r["id"] != resolved["rule"]["id"]]
+    complaint_colors.save(data)
+    return {"cleared_rule": resolved["rule"]["label"]}
 
 
 # ============================================================
@@ -1857,7 +2155,7 @@ ACTIONS = {
         fields=[
             ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
             ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
-            ("handled_by", "str", False, "שם הגורם המטפל, ברירת מחדל קבלה"),
+            ("assigned_to", "str", False, "שם הגורם שהפנייה מועברת אליו לטיפול, ברירת מחדל קבלה"),
         ],
         validate=_complaint_assign_validate, preview=_complaint_assign_preview, apply=_complaint_assign_apply,
         needs_rebuild=False, destructive=False,
@@ -1914,6 +2212,59 @@ ACTIONS = {
             ("topic", 'enum(חד"כ|בריכה|אחר)', False, 'תחום הפנייה — ברירת מחדל "אחר"'),
         ],
         validate=_complaint_create_validate, preview=_complaint_create_preview, apply=_complaint_create_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_color_rows": Action(
+        id="complaint_color_rows", label="פניות ציבור", section="complaints",
+        description="לצבוע פנייה אחת או כמה פניות ספציפיות מהחודש הנוכחי בצבע, לפי שיפוט חופשי (למשל מי שהועבר לגורם מסוים)",
+        examples=["תצבע את הפנייה של דנה בכתום", "תסמן בירוק את הפנייה על הבריכה ואת זו על המקלחות"],
+        context=_ctx_complaints_current_month_full, context_render=_render_complaints_color_ctx,
+        fields=[
+            ("indices", "str", True, "אינדקסים של הפניות לצביעה מהרשימה, מופרדים בפסיק (למשל \"0,3,7\")"),
+            ("color", f'enum({"|".join(complaint_colors.COLORS)})', True, "הצבע לצביעה"),
+        ],
+        validate=_complaint_color_rows_validate, preview=_complaint_color_rows_preview, apply=_complaint_color_rows_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_color_rule": Action(
+        id="complaint_color_rule", label="פניות ציבור", section="complaints",
+        description=(
+            "לצבוע פניות לפי תנאי על שדה (למשל תחום, אופן טיפול, מי מטפל) — לא לבחירה ידנית של פניות ספציפיות. "
+            "אם ההיקש (חודש נוכחי / כל החודשים / קבוע מעכשיו) לא נאמר בבירור בבקשה, יש לשאול לפני שממשיכים, לא לנחש."
+        ),
+        examples=[
+            "תצבע את כל הפניות שהופנו לרונית מהנהלת חשבונות בכתום",
+            "תצבע את כל פניות הבריכה בכחול, כברירת מחדל מעכשיו",
+            "תצבע את פניות חדר הכושר בירוק החודש",
+        ],
+        context=None, context_render=None,
+        fields=[
+            ("field", f'enum({"|".join(COMPLAINT_COLOR_FIELDS)})', True, "השדה להתאמה"),
+            ("op", "enum(contains|equals|not_empty)", True, "סוג ההתאמה — מכיל / שווה בדיוק / לא ריק"),
+            ("value", "str", False, "הערך להתאמה (לא נדרש עבור not_empty)"),
+            ("field2", f'enum({"|".join(COMPLAINT_COLOR_FIELDS)})', False, "שדה לתנאי שני, אופציונלי (רק אם הבקשה דורשת שני תנאים יחד)"),
+            ("op2", "enum(contains|equals|not_empty)", False, "סוג ההתאמה עבור התנאי השני"),
+            ("value2", "str", False, "הערך להתאמה עבור התנאי השני"),
+            ("color", f'enum({"|".join(complaint_colors.COLORS)})', True, "הצבע לצביעה"),
+            ("label", "str", True, "שם קצר לתיאור הכלל בעברית, לתצוגה (למשל \"הנהלת חשבונות\")"),
+            ("scope", "enum(current_month|all_visible|forever)", True,
+             "היקף הצביעה: לחודש הנוכחי בלבד, לכל החודשים המוצגים כרגע (חד-פעמי), או כברירת מחדל קבועה שתחול גם על פניות עתידיות. "
+             "אם לא נאמר בבירור — לשאול, לא לנחש."),
+        ],
+        validate=_complaint_color_rule_validate, preview=_complaint_color_rule_preview, apply=_complaint_color_rule_apply,
+        needs_rebuild=False, destructive=False,
+    ),
+    "complaint_color_clear": Action(
+        id="complaint_color_clear", label="פניות ציבור", section="complaints",
+        description="להסיר צביעה מפנייה/פניות ספציפיות מהחודש הנוכחי, או לבטל כלל צביעה קיים",
+        examples=["תוריד את הצבע מהפנייה של דנה", "תבטל את כלל הצביעה על הנהלת חשבונות"],
+        context=_ctx_complaint_color_clear, context_render=_render_complaint_color_clear_ctx,
+        fields=[
+            ("target", "enum(rows|rule)", True, "האם להסיר צבע מפניות ספציפיות (rows) או לבטל כלל קיים (rule)"),
+            ("indices", "str", False, "אינדקסים של פניות להסרת צבע, מופרדים בפסיק — רק אם target=rows"),
+            ("rule_label", "str", False, "שם/תיאור הכלל לביטול, כפי שמופיע ברשימת הכללים הפעילים — רק אם target=rule"),
+        ],
+        validate=_complaint_color_clear_validate, preview=_complaint_color_clear_preview, apply=_complaint_color_clear_apply,
         needs_rebuild=False, destructive=False,
     ),
     "roster_cell_set": Action(

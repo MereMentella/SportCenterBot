@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getComplaints, getComplaintMonths, updateComplaint, updateComplaintFields,
-  createComplaint, deleteComplaint,
+  createComplaint, deleteComplaint, getComplaintColors, deleteComplaintColorRule,
+  setComplaintColor, updateComplaintColorRule,
 } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
+import { consumeComplaintsPrefetch } from '../../complaintsPrefetch'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
@@ -32,7 +34,7 @@ const STATUS_TONE = { open: 'danger', assigned: 'warning', handled: 'success', d
 
 function statusOf(c) {
   if (c.resolution) return c.resolution.trim() === DISMISS_DEFAULT ? 'dismissed' : 'handled'
-  return c.assigned_date ? 'assigned' : 'open'
+  return c.assigned_to ? 'assigned' : 'open'
 }
 
 // Search normalization — same folding convention as _names_match's norm()
@@ -52,9 +54,96 @@ function digitsOnly(s) {
   return (s || '').replace(/\D/g, '')
 }
 function buildHaystack(c) {
-  const parts = [c.customer_name, c.customer_id, c.details, c.topic, c.logged_by, c.handled_by, c.resolution].map(norm)
+  const parts = [c.customer_name, c.customer_id, c.details, c.topic, c.logged_by, c.assigned_to, c.handled_by, c.resolution].map(norm)
   parts.push(norm(c.customer_phone), digitsOnly(c.customer_phone))
   return parts.join('|')
+}
+
+// ---- Row coloring (app-side only, see complaint_colors.py — colors never
+// touch the Sheet). Resolution runs client-side against rows already in
+// memory: manual paint wins over any rule, and among rules the newest
+// (last-created) match wins, so a later, more specific rule can override an
+// older, broader one without needing to delete it first. Mirrors the order
+// documented in complaint_colors.py — keep both in sync if it ever changes. ----
+function conditionMatches(complaint, cond) {
+  const field = norm(String(complaint[cond.field] ?? ''))
+  if (cond.op === 'not_empty') return field.length > 0
+  const value = norm(String(cond.value ?? ''))
+  return cond.op === 'equals' ? field === value : field.includes(value)
+}
+
+function resolveRowColor(complaint, colors) {
+  if (!colors) return null
+  const manual = colors.manual?.[complaint.month_tab]?.[String(complaint.row)]
+  if (manual) return manual
+  for (let i = colors.rules.length - 1; i >= 0; i--) {
+    const rule = colors.rules[i]
+    if (rule.conditions.every((c) => conditionMatches(complaint, c))) return rule.color
+  }
+  return null
+}
+
+// Literal class-name strings, not a template interpolation — Tailwind v4's
+// scanner only keeps an @theme token alive in the compiled CSS if it finds
+// a matching utility class name written out literally somewhere in source.
+// A dynamic `bg-row-${color}` string is invisible to that scanner and
+// silently drops all eight custom properties from the build (confirmed:
+// they were missing from dist/ entirely until this table existed).
+const ROW_COLOR_CLASS = {
+  orange: 'bg-row-orange', yellow: 'bg-row-yellow', green: 'bg-row-green', blue: 'bg-row-blue',
+  red: 'bg-row-red', purple: 'bg-row-purple', pink: 'bg-row-pink', gray: 'bg-row-gray',
+}
+const COMPLAINT_COLORS = Object.keys(ROW_COLOR_CLASS)
+const COLOR_HEBREW = {
+  orange: 'כתום', yellow: 'צהוב', green: 'ירוק', blue: 'כחול',
+  red: 'אדום', purple: 'סגול', pink: 'ורוד', gray: 'אפור',
+}
+
+// Must match agent_actions.py's COMPLAINT_COLOR_FIELDS exactly — both the
+// manual color picker's own row-coloring and the rules manager's condition
+// editor need to speak the same field set the agent uses, or a rule built
+// here couldn't be understood by (or match the same rows as) one the agent
+// builds from a chat request.
+const COMPLAINT_COLOR_FIELDS = ['customer_name', 'customer_id', 'customer_phone', 'topic', 'details', 'resolution', 'assigned_to', 'handled_by']
+const FIELD_LABEL = {
+  customer_name: 'שם לקוח', customer_id: "מס' לקוח", customer_phone: 'טלפון', topic: 'תחום',
+  details: 'פירוט', resolution: 'אופן טיפול', assigned_to: 'הועבר לטיפול', handled_by: 'טופל ע"י',
+}
+const COMPLAINT_COLOR_OPS = ['contains', 'equals', 'not_empty']
+const OP_LABEL = { contains: 'מכיל', equals: 'שווה בדיוק', not_empty: 'לא ריק' }
+
+function conditionLabel(c) {
+  const field = FIELD_LABEL[c.field] || c.field
+  return c.op === 'not_empty' ? `${field} לא ריק` : `${field} ${OP_LABEL[c.op]} "${c.value}"`
+}
+
+// Shared by CreateDialog, ComplaintEditPanel, and RuleEditForm — a row of
+// swatches (plus an optional "none" circle) rather than a <Select>, so
+// picking a color reads the same way it looks once applied to a row.
+function ColorSwatchPicker({ value, onChange, allowNone = true }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {allowNone && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          title="ללא צבע"
+          className={`flex h-6 w-6 items-center justify-center rounded-full border-2 bg-surface-raised ${!value ? 'border-primary' : 'border-border'}`}
+        >
+          <Icon name="close" className="h-3 w-3 text-ink-faint" />
+        </button>
+      )}
+      {COMPLAINT_COLORS.map((c) => (
+        <button
+          key={c}
+          type="button"
+          onClick={() => onChange(c)}
+          title={COLOR_HEBREW[c]}
+          className={`h-6 w-6 rounded-full border-2 ${ROW_COLOR_CLASS[c]} ${value === c ? 'border-primary' : 'border-transparent'}`}
+        />
+      ))}
+    </div>
+  )
 }
 
 function ComplaintSuggestion({ proposal, pending }) {
@@ -92,6 +181,87 @@ function GhostComplaintCard({ proposal, pending }) {
   )
 }
 
+// Row coloring proposals (complaint_color_rows / _rule / _clear) never
+// target one specific row — they can affect several, or none yet (a
+// standing rule). Same shared-banner shape as GhostComplaintCard above,
+// generic over the three kinds since the backend's preview() already
+// renders a complete Hebrew sentence — this just needs a badge + the
+// approve/reject controls every proposal needs regardless of anchor kind.
+const COLOR_ANCHOR_KINDS = ['complaint_color_rows', 'complaint_color_rule', 'complaint_color_clear']
+const COLOR_ANCHOR_LABEL = {
+  complaint_color_rows: 'צביעת פניות',
+  complaint_color_rule: 'כלל צביעה',
+  complaint_color_clear: 'הסרת צביעה',
+}
+
+function ColorActionBanner({ proposal, pending }) {
+  const ref = useRef(null)
+  useEffect(() => scrollToAnchor(ref.current), [])
+  return (
+    <div
+      ref={ref}
+      className="mb-3 rounded-xl border-[1.5px] border-dashed px-4.5 py-3.5"
+      style={{ borderColor: SUGGESTION_BORDER, background: SUGGESTION_BG }}
+    >
+      <div className="mb-1.5 flex items-center gap-2">
+        <span className="rounded-full px-2.5 py-0.5 text-2xs font-bold text-white" style={{ background: SUGGESTION_COLOR }}>
+          {COLOR_ANCHOR_LABEL[proposal.anchor?.kind] || 'צביעת פניות'}
+        </span>
+      </div>
+      <div className="text-sm font-semibold leading-relaxed" style={{ color: SUGGESTION_COLOR }}>
+        {proposal.after}
+      </div>
+      <div className="mt-3">
+        <SuggestionControls warnings={proposal.warnings} destructive={proposal.destructive} {...pending} />
+      </div>
+    </div>
+  )
+}
+
+// Standing color rules are otherwise invisible state — a row is colored and
+// there's no on-screen way to find out why, or to kill the rule without
+// phrasing a request back to the agent. This makes every active rule a
+// small removable chip. Reuses ROW_COLOR_CLASS (defined below, module
+// scope) rather than a dynamic `bg-row-${color}` string for the same
+// Tailwind-tree-shaking reason noted there.
+function ColorRulesStrip({ rules, onRemoved, onError }) {
+  const [removingId, setRemovingId] = useState(null)
+  if (!rules || rules.length === 0) return null
+
+  async function handleRemove(rule) {
+    setRemovingId(rule.id)
+    try {
+      await deleteComplaintColorRule(rule.id)
+      onRemoved()
+    } catch (e) {
+      onError(e.message)
+      setRemovingId(null)
+    }
+  }
+
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-1.5">
+      {rules.map((rule) => (
+        <span
+          key={rule.id}
+          className={`${ROW_COLOR_CLASS[rule.color] || ''} inline-flex items-center gap-1.5 rounded-full border border-border-subtle px-2.5 py-1 text-2xs font-semibold text-ink`}
+        >
+          {rule.label}
+          <button
+            type="button"
+            disabled={removingId === rule.id}
+            onClick={() => handleRemove(rule)}
+            className="text-ink-faint hover:text-danger disabled:opacity-40"
+            title="בטל כלל צביעה"
+          >
+            <Icon name="close" className="h-2.5 w-2.5" />
+          </button>
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function MetaField({ label, value, title }) {
   return (
     <div title={title}>
@@ -103,7 +273,7 @@ function MetaField({ label, value, title }) {
 
 const EDITABLE_KEYS = [
   'customer_name', 'customer_id', 'customer_phone', 'logged_by',
-  'details', 'topic', 'assigned_date', 'handled_by', 'resolution', 'resolved_date',
+  'details', 'topic', 'assigned_to', 'handled_by', 'resolution', 'resolved_date',
 ]
 
 function ComplaintEditPanel({ complaint, onClose, onSaved, onError }) {
@@ -116,9 +286,11 @@ function ComplaintEditPanel({ complaint, onClose, onSaved, onError }) {
     [complaint.row, complaint.month_key]
   )
   const [draft, setDraft] = useState(initial)
+  const initialColor = complaint._color || ''
+  const [colorDraft, setColorDraft] = useState(initialColor)
   const [saving, setSaving] = useState(false)
   const set = (key) => (e) => setDraft((d) => ({ ...d, [key]: e.target.value }))
-  const dirty = EDITABLE_KEYS.some((k) => draft[k] !== initial[k])
+  const dirty = EDITABLE_KEYS.some((k) => draft[k] !== initial[k]) || colorDraft !== initialColor
 
   async function handleSave() {
     setSaving(true)
@@ -126,6 +298,9 @@ function ComplaintEditPanel({ complaint, onClose, onSaved, onError }) {
       const changed = Object.fromEntries(EDITABLE_KEYS.filter((k) => draft[k] !== initial[k]).map((k) => [k, draft[k]]))
       if (Object.keys(changed).length > 0) {
         await updateComplaintFields(complaint.row, changed, complaint.month_key)
+      }
+      if (colorDraft !== initialColor) {
+        await setComplaintColor(complaint.month_tab, complaint.row, colorDraft)
       }
       onSaved()
     } catch (e) {
@@ -152,8 +327,8 @@ function ComplaintEditPanel({ complaint, onClose, onSaved, onError }) {
           <Input size="xs" value={draft.logged_by} onChange={set('logged_by')} />
         </div>
         <div>
-          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">הועבר לטיפול</div>
-          <Input size="xs" placeholder="dd/mm" value={draft.assigned_date} onChange={set('assigned_date')} />
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">הועבר לטיפול האחראי</div>
+          <Input size="xs" placeholder="שם האחראי" value={draft.assigned_to} onChange={set('assigned_to')} />
         </div>
         <div>
           <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">טופל ע״י</div>
@@ -194,6 +369,11 @@ function ComplaintEditPanel({ complaint, onClose, onSaved, onError }) {
           <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">תאריך הטיפול</div>
           <Input size="sm" placeholder="dd/mm" value={draft.resolved_date} onChange={set('resolved_date')} />
         </div>
+      </div>
+
+      <div className="mb-3">
+        <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">צבע</div>
+        <ColorSwatchPicker value={colorDraft} onChange={setColorDraft} />
       </div>
 
       <div className="flex gap-2">
@@ -258,7 +438,7 @@ function ComplaintRow({ complaint: c, isExpanded, onToggleExpand, onAction, onDu
   const status = c._status
   return (
     <div
-      className="grid items-center gap-2 border-t border-border-subtle px-4.5 py-3 text-sm hover:bg-surface-raised"
+      className={`grid items-center gap-2 border-t border-border-subtle px-4.5 py-3 text-sm ${c._color ? ROW_COLOR_CLASS[c._color] : 'hover:bg-surface-raised'}`}
       style={{ gridTemplateColumns: GRID_COLS }}
     >
       <div className="font-semibold">{c.customer_name || '—'}</div>
@@ -304,6 +484,110 @@ function MonthGroupHeader({ label, count }) {
       {label}
       <span className="font-normal normal-case text-ink-faint">· {count}</span>
     </div>
+  )
+}
+
+function CreateDialog({ monthKey, onClose, onDone, onError }) {
+  const [year, month] = monthKey.split('-').map(Number)
+  const monthStart = `${monthKey}-01`
+  const monthEnd = new Date(year, month, 0).toISOString().slice(0, 10)
+  const today = new Date().toISOString().slice(0, 10)
+
+  const [date, setDate] = useState(today >= monthStart && today <= monthEnd ? today : monthStart)
+  const [name, setName] = useState('')
+  const [customerId, setCustomerId] = useState('')
+  const [phone, setPhone] = useState('')
+  const [topic, setTopic] = useState('אחר')
+  const [assignedTo, setAssignedTo] = useState('')
+  const [color, setColor] = useState('')
+  const [details, setDetails] = useState('')
+  const [saving, setSaving] = useState(false)
+  const valid = name.trim() && details.trim()
+
+  async function handleConfirm() {
+    if (!valid) return
+    setSaving(true)
+    try {
+      const res = await createComplaint({
+        customer_name: name.trim(),
+        customer_id: customerId.trim(),
+        customer_phone: phone.trim(),
+        details: details.trim(),
+        topic,
+        date,
+        logged_by: 'קבלה',
+        assigned_to: assignedTo.trim(),
+      })
+      if (color) {
+        // The complaint itself is already created at this point — a failed
+        // color write shouldn't read as "creation failed", so it's reported
+        // but doesn't block onDone.
+        try {
+          await setComplaintColor(res.month_tab, res.row, color)
+        } catch (e) {
+          onError(`הפנייה נוצרה, אך הצביעה נכשלה: ${e.message}`)
+        }
+      }
+      onDone(res)
+    } catch (e) {
+      onError(e.message)
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title="פנייה חדשה"
+      description="רישום ידני של פנייה — נפתחת כפנייה חדשה ופתוחה, בחודש הנוכחי."
+      onCancel={onClose}
+      footer={
+        <>
+          <Button size="md" variant="secondary" onClick={onClose}>
+            ביטול
+          </Button>
+          <Button size="md" variant="dark" disabled={saving || !valid} onClick={handleConfirm}>
+            {saving ? 'יוצר…' : 'צור פנייה'}
+          </Button>
+        </>
+      }
+    >
+      <div className="mb-3 grid grid-cols-2 gap-3">
+        <div>
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">שם *</div>
+          <Input size="sm" value={name} onChange={(e) => setName(e.target.value)} />
+        </div>
+        <div>
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">טלפון</div>
+          <Input size="sm" value={phone} onChange={(e) => setPhone(e.target.value)} />
+        </div>
+        <div>
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">מס&apos; לקוח</div>
+          <Input size="sm" value={customerId} onChange={(e) => setCustomerId(e.target.value)} />
+        </div>
+        <div>
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">תחום</div>
+          <Select size="sm" fullWidth value={topic} onChange={(e) => setTopic(e.target.value)}>
+            {TOPICS.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </Select>
+        </div>
+        <div>
+          <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">הועבר לטיפול האחראי</div>
+          <Input size="sm" placeholder="שם האחראי (לא חובה)" value={assignedTo} onChange={(e) => setAssignedTo(e.target.value)} />
+        </div>
+      </div>
+      <div className="mb-3">
+        <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">צבע (לא חובה)</div>
+        <ColorSwatchPicker value={color} onChange={setColor} />
+      </div>
+      <div className="mb-3">
+        <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">פירוט *</div>
+        <Textarea rows={3} value={details} onChange={(e) => setDetails(e.target.value)} />
+      </div>
+      <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">תאריך הפנייה</div>
+      <Input type="date" size="sm" min={monthStart} max={monthEnd} value={date} onChange={(e) => setDate(e.target.value)} />
+    </Dialog>
   )
 }
 
@@ -362,6 +646,154 @@ function DuplicateDialog({ complaint, onClose, onDone, onError }) {
   )
 }
 
+// Up to 2 conditions in the UI — matches what the agent itself can build
+// (agent_actions.py's flat field/field2 schema), so a rule edited here and
+// one built from a chat request stay in the same shape.
+const MAX_RULE_CONDITIONS = 2
+const EMPTY_CONDITION = { field: 'topic', op: 'contains', value: '' }
+
+function RuleEditForm({ rule, saving, onSave, onCancel }) {
+  const [color, setColor] = useState(rule.color)
+  const [label, setLabel] = useState(rule.label)
+  const [conditions, setConditions] = useState(rule.conditions.length ? rule.conditions.map((c) => ({ ...c })) : [{ ...EMPTY_CONDITION }])
+
+  function updateCondition(i, patch) {
+    setConditions((cs) => cs.map((c, idx) => (idx === i ? { ...c, ...patch } : c)))
+  }
+
+  const valid = label.trim() && conditions.every((c) => c.op === 'not_empty' || c.value.trim())
+
+  function handleSave() {
+    if (!valid) return
+    onSave({
+      color,
+      label: label.trim(),
+      conditions: conditions.map((c) => ({ ...c, value: c.op === 'not_empty' ? '' : c.value.trim() })),
+    })
+  }
+
+  return (
+    <div>
+      <div className="mb-3">
+        <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">צבע</div>
+        <ColorSwatchPicker value={color} onChange={setColor} allowNone={false} />
+      </div>
+      <div className="mb-3">
+        <div className="mb-1 text-2xs font-bold uppercase tracking-wide text-ink-faint">שם הכלל</div>
+        <Input size="sm" value={label} onChange={(e) => setLabel(e.target.value)} />
+      </div>
+      {conditions.map((c, i) => (
+        <div key={i} className="mb-2 flex items-end gap-1.5">
+          <div className="flex-1">
+            <div className="mb-1 text-2xs font-bold text-ink-faint">שדה</div>
+            <Select size="xs" fullWidth value={c.field} onChange={(e) => updateCondition(i, { field: e.target.value })}>
+              {COMPLAINT_COLOR_FIELDS.map((f) => (
+                <option key={f} value={f}>{FIELD_LABEL[f]}</option>
+              ))}
+            </Select>
+          </div>
+          <div className="flex-1">
+            <div className="mb-1 text-2xs font-bold text-ink-faint">התאמה</div>
+            <Select size="xs" fullWidth value={c.op} onChange={(e) => updateCondition(i, { op: e.target.value })}>
+              {COMPLAINT_COLOR_OPS.map((o) => (
+                <option key={o} value={o}>{OP_LABEL[o]}</option>
+              ))}
+            </Select>
+          </div>
+          {c.op !== 'not_empty' && (
+            <div className="flex-1">
+              <div className="mb-1 text-2xs font-bold text-ink-faint">ערך</div>
+              <Input size="xs" value={c.value} onChange={(e) => updateCondition(i, { value: e.target.value })} />
+            </div>
+          )}
+          {conditions.length > 1 && (
+            <Button size="xs" variant="ghost" square onClick={() => setConditions((cs) => cs.filter((_, idx) => idx !== i))}>
+              <Icon name="close" className="h-3 w-3" />
+            </Button>
+          )}
+        </div>
+      ))}
+      {conditions.length < MAX_RULE_CONDITIONS && (
+        <Button size="xs" variant="dashed" icon="plus" onClick={() => setConditions((cs) => [...cs, { ...EMPTY_CONDITION }])}>
+          הוסף תנאי
+        </Button>
+      )}
+      <div className="mt-4 flex justify-end gap-2">
+        <Button size="md" variant="secondary" onClick={onCancel}>
+          ביטול
+        </Button>
+        <Button size="md" variant="dark" disabled={saving || !valid} onClick={handleSave}>
+          {saving ? 'שומר…' : 'שמור'}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
+  const [editingId, setEditingId] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const [deletingId, setDeletingId] = useState(null)
+  const editingRule = rules.find((r) => r.id === editingId)
+
+  async function handleDelete(rule) {
+    setDeletingId(rule.id)
+    try {
+      await deleteComplaintColorRule(rule.id)
+      onChanged()
+    } catch (e) {
+      onError(e.message)
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
+  async function handleSaveEdit(patch) {
+    setSaving(true)
+    try {
+      await updateComplaintColorRule(editingId, patch)
+      setEditingId(null)
+      onChanged()
+    } catch (e) {
+      onError(e.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Dialog
+      title={editingRule ? 'עריכת כלל צביעה' : 'כללי צביעה פעילים'}
+      onCancel={editingRule ? () => setEditingId(null) : onClose}
+      footer={editingRule ? <></> : <Button size="md" variant="secondary" onClick={onClose}>סגור</Button>}
+    >
+      {editingRule ? (
+        <RuleEditForm rule={editingRule} saving={saving} onSave={handleSaveEdit} onCancel={() => setEditingId(null)} />
+      ) : rules.length === 0 ? (
+        <p className="m-0 text-sm text-ink-subtle">אין כללי צביעה פעילים כרגע. כללים נוצרים דרך סוכן הפעולות.</p>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {rules.map((rule) => (
+            <div key={rule.id} className="flex items-center gap-2 rounded-lg border border-border-subtle p-2.5">
+              <span className={`h-4 w-4 shrink-0 rounded-full ${ROW_COLOR_CLASS[rule.color] || ''}`} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-semibold text-ink">{rule.label}</div>
+                <div className="truncate text-2xs text-ink-subtle">{rule.conditions.map(conditionLabel).join(' וגם ')}</div>
+              </div>
+              <Button size="xs" variant="ghost" square title="ערוך" onClick={() => setEditingId(rule.id)}>
+                <Icon name="pencil" className="h-3.5 w-3.5" />
+              </Button>
+              <Button size="xs" variant="danger" square title="מחק" disabled={deletingId === rule.id} onClick={() => handleDelete(rule)}>
+                <Icon name="trash" className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          ))}
+        </div>
+      )}
+    </Dialog>
+  )
+}
+
 export default function Complaints() {
   const { proposal, status, error: proposalError, approve, reject, clear } = usePendingProposal()
   const [months, setMonths] = useState(null)
@@ -371,25 +803,56 @@ export default function Complaints() {
   const [statusFilter, setStatusFilter] = useState('all')
   const [expandedId, setExpandedId] = useState(null)
   const [duplicating, setDuplicating] = useState(null)
+  const [creating, setCreating] = useState(false)
+  const [managingRules, setManagingRules] = useState(false)
   const [error, setError] = useState(null)
+  const [yearLoaded, setYearLoaded] = useState(false)
+  const [colors, setColors] = useState(null)
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
 
-  // All months, fetched once. Search always spans every month (a deliberate
-  // product decision — the agent's own search pool does the same, see
-  // agent_context.complaints()), so this is the only read that makes both
-  // fast: typing and switching months become pure client-side filtering
-  // with zero extra requests.
+  // Search always spans every visible month (a deliberate product decision
+  // — the agent's own search pool does the same, see agent_context.complaints()),
+  // and the year is now server-side scoped to ~hundreds of rows (not the old
+  // 7,382 across 5 years — see sheets_write._is_tab_visible), so a normal
+  // refresh just re-reads everything visible in one call. Colors come along
+  // for the ride — a local JSON read, effectively free next to a Sheets call.
   function refresh() {
-    Promise.all([getComplaintMonths(), getComplaints('all')])
-      .then(([monthList, allRows]) => {
+    Promise.all([getComplaintMonths(), getComplaints('all'), getComplaintColors()])
+      .then(([monthList, allRows, colorData]) => {
         setMonths(monthList)
         setRows(allRows)
+        setColors(colorData)
+        setYearLoaded(true)
         setMonthKey((prev) => prev ?? monthList.find((m) => m.is_current)?.key ?? monthList[0]?.key ?? null)
       })
       .catch((e) => setError(e.message))
   }
 
-  useEffect(refresh, [])
+  // First paint only: the current month is what staff actually use, so it
+  // renders instantly instead of waiting on the whole year. The rest of the
+  // visible year backfills right after, quietly — cross-month search and
+  // other-month browsing just work a beat later, with a spinner (see
+  // monthDataReady below) if you switch months before it lands.
+  useEffect(() => {
+    // Dashboard kicks this same fetch off the moment the app opens (see
+    // complaintsPrefetch.js) — reuse it if it's already in flight or done,
+    // so a click into this tab shortly after boot pays none of the network
+    // wait. A later remount (revisiting the tab) has nothing to consume and
+    // falls through to a fresh fetch, same as before.
+    ;(consumeComplaintsPrefetch() || Promise.all([getComplaintMonths(), getComplaints('month'), getComplaintColors()]))
+      .then(([monthList, currentRows, colorData]) => {
+        setMonths(monthList)
+        setRows(currentRows)
+        setColors(colorData)
+        setMonthKey((prev) => prev ?? monthList.find((m) => m.is_current)?.key ?? monthList[0]?.key ?? null)
+        return getComplaints('all').then((allRows) => {
+          setRows(allRows)
+          setYearLoaded(true)
+        })
+      })
+      .catch((e) => setError(e.message))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // A proposal arriving while filtered or on another month would otherwise
   // render nothing — same rationale as KnowledgeBase.jsx's equivalent effect.
@@ -406,12 +869,32 @@ export default function Complaints() {
   }, [proposal])
 
   const currentTab = months?.find((m) => m.is_current)?.tab
+  const currentMonthKey = months?.find((m) => m.is_current)?.key
 
-  // Recomputed only when rows change, so typing never re-normalizes the
-  // whole list on every keystroke.
-  const indexed = useMemo(() => (rows || []).map((c) => ({ ...c, _status: statusOf(c), _hay: buildHaystack(c) })), [rows])
+  // Right after mount, `rows` only holds the current month (see the load
+  // effect above). Any other month reads as genuinely empty until the
+  // background fetch lands — this tells the UI the difference, so it shows
+  // a spinner instead of a false "no complaints this month".
+  const monthDataReady = yearLoaded || monthKey === currentMonthKey
 
-  const term = norm(search)
+  // Recomputed only when rows or colors change, so typing never re-normalizes
+  // the whole list on every keystroke.
+  const indexed = useMemo(
+    () => (rows || []).map((c) => ({ ...c, _status: statusOf(c), _hay: buildHaystack(c), _color: resolveRowColor(c, colors) })),
+    [rows, colors]
+  )
+
+  // 7000+ complaints across all months, unvirtualized rows — a broad Hebrew
+  // term (matches most of the Hebrew-only dataset) can select thousands of
+  // rows, and re-rendering that synchronously on every keystroke blocked the
+  // input's own repaint, so typing itself looked stuck. English terms rarely
+  // match anything in an all-Hebrew dataset, so the same lag never showed —
+  // it was never about the language, just how much it happened to match.
+  // Deferring the derived term keeps `search` (and the input's displayed
+  // value) updating immediately every keystroke; the expensive filter/group
+  // recompute runs after, at lower priority.
+  const deferredSearch = useDeferredValue(search)
+  const term = norm(deferredSearch)
 
   const scoped = useMemo(() => (term ? indexed : indexed.filter((c) => c.month_key === monthKey)), [term, indexed, monthKey])
 
@@ -484,12 +967,27 @@ export default function Complaints() {
     refresh()
   }
 
+  function handleCreateDone(res) {
+    setCreating(false)
+    setSearch('')
+    setMonthKey(res.month_key)
+    setExpandedId(`${res.month_key}:${res.row}`)
+    refresh()
+  }
+
   return (
     <div>
       <div className="mb-1 flex items-center justify-between">
         <h1 className="m-0 text-2xl font-extrabold">פניות ציבור</h1>
+        {currentMonthKey && (
+          <Button size="sm" variant="primary" icon="plus" onClick={() => setCreating(true)}>
+            פנייה חדשה
+          </Button>
+        )}
       </div>
       <p className="m-0 mb-4 text-sm text-ink-muted">פניות שנרשמו על ידי הבוט מפניות חברים, ישירות מגיליון פניות ציבור החי.</p>
+
+      <ColorRulesStrip rules={colors?.rules} onRemoved={refresh} onError={setError} />
 
       {error && <div className="mb-3 text-sm text-danger">{error}</div>}
       {!rows && !error && <div className="text-sm text-ink-subtle">טוען פניות...</div>}
@@ -524,10 +1022,18 @@ export default function Complaints() {
             <option value="handled">טופל</option>
             <option value="dismissed">נדחה</option>
           </Select>
+          <Button
+            size="sm"
+            variant="secondary"
+            square
+            icon="tag"
+            title="ניהול כללי צביעה"
+            onClick={() => setManagingRules(true)}
+          />
         </div>
       )}
 
-      {rows && rows.length > 0 && (
+      {rows && rows.length > 0 && (monthDataReady || term) && (
         <div className="mb-3 text-xs text-ink-subtle">
           {unfilteredCount} פניות{term ? ' בכל החודשים' : ''}
           {filtersActive && ` · ${filtered.length} מתוך ${unfilteredCount}`}
@@ -535,16 +1041,29 @@ export default function Complaints() {
       )}
 
       {proposal?.anchor?.kind === 'complaint_new' && <GhostComplaintCard proposal={proposal} pending={pending} />}
+      {COLOR_ANCHOR_KINDS.includes(proposal?.anchor?.kind) && <ColorActionBanner proposal={proposal} pending={pending} />}
 
       {rows && rows.length === 0 && (
         <div className="rounded-xl border border-dashed border-border py-24 text-center">
           <Icon name="megaphone" className="mx-auto mb-3 h-8 w-8 text-ink-faint" />
           <p className="m-0 mb-1 text-sm font-bold text-ink">אין פניות ציבור עדיין</p>
-          <p className="m-0 text-sm text-ink-subtle">פניות שהבוט רושם, או שנוצרות דרך הסוכן, יופיעו כאן.</p>
+          <p className="m-0 mb-4 text-sm text-ink-subtle">פניות שהבוט רושם, או שנוצרות דרך הסוכן, יופיעו כאן.</p>
+          {currentMonthKey && (
+            <Button size="sm" variant="dark" icon="plus" onClick={() => setCreating(true)}>
+              פנייה חדשה
+            </Button>
+          )}
         </div>
       )}
 
-      {rows && rows.length > 0 && !term && unfilteredCount === 0 && (
+      {rows && !term && !monthDataReady && (
+        <div className="flex items-center justify-center gap-2 py-16 text-sm text-ink-subtle">
+          <Icon name="refresh" className="h-4 w-4 animate-spin" />
+          טוען חודש...
+        </div>
+      )}
+
+      {rows && rows.length > 0 && !term && monthDataReady && unfilteredCount === 0 && (
         <div className="rounded-xl border border-dashed border-border py-16 text-center">
           <p className="m-0 mb-1 text-sm text-ink-subtle">אין פניות בחודש זה.</p>
           <p className="m-0 text-xs text-ink-faint">נסו חודש אחר, או חפשו בכל החודשים.</p>
@@ -610,6 +1129,14 @@ export default function Complaints() {
 
       {duplicating && (
         <DuplicateDialog complaint={duplicating} onClose={() => setDuplicating(null)} onDone={handleDuplicateDone} onError={setError} />
+      )}
+
+      {creating && currentMonthKey && (
+        <CreateDialog monthKey={currentMonthKey} onClose={() => setCreating(false)} onDone={handleCreateDone} onError={setError} />
+      )}
+
+      {managingRules && (
+        <RulesManagerDialog rules={colors?.rules || []} onClose={() => setManagingRules(false)} onChanged={refresh} onError={setError} />
       )}
     </div>
   )

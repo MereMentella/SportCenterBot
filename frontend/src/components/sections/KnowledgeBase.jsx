@@ -8,7 +8,7 @@ import Badge from '../ui/Badge'
 import Button from '../ui/Button'
 import ConfirmButton from '../ui/ConfirmButton'
 import Icon from '../ui/Icon'
-import Input from '../ui/Input'
+import Input, { Textarea } from '../ui/Input'
 
 // Most kb.json topic titles already carry an emoji (בריכה 🏊, מגרשי טניס 🎾…);
 // two don't. Frontend-only fill-in so all six tabs read consistently — the
@@ -232,10 +232,11 @@ function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, dirt
     row = (
       <div className="flex min-w-0 gap-2 py-2 text-sm leading-relaxed">
         <span className="mt-1 shrink-0 font-extrabold text-primary">·</span>
-        <textarea
+        <Textarea
+          rows={1}
           autoFocus={autoFocus}
           placeholder="כתבו כאן..."
-          className="min-h-9 min-w-0 flex-1 resize-y break-words rounded-lg border border-border px-2 py-1.5"
+          className="min-h-9 min-w-0 flex-1 break-words"
           value={item.text}
           onChange={(e) => onChange({ ...item, text: e.target.value })}
         />

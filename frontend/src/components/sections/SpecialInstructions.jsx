@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createNotice, deleteNotice, getNotices, updateNotice } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
+import { Textarea } from '../ui/Input'
 
 const PRIORITY_LABEL = { high: 'עדיפות גבוהה', normal: 'עדיפות רגילה' }
 
@@ -36,9 +37,10 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
             </span>
           </div>
           {editing ? (
-            <textarea
+            <Textarea
+              rows={1}
               autoFocus
-              className="min-h-16 w-full resize-y rounded-lg border border-border px-2 py-1.5 text-base"
+              className="min-h-16 w-full text-base"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
             />
@@ -189,9 +191,10 @@ export default function SpecialInstructions() {
 
       {adding && (
         <div className="mb-4 rounded-xl border-[1.5px] border-primary bg-white p-4">
-          <textarea
+          <Textarea
+            rows={1}
             autoFocus
-            className="min-h-16 w-full resize-y rounded-lg border border-border px-2 py-1.5 text-base"
+            className="min-h-16 w-full text-base"
             placeholder="לדוגמה: הבריכה סגורה היום לתחזוקה עד השעה 14:00"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}

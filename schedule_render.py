@@ -16,6 +16,15 @@ prose here is mechanical and simplified relative to the hand-authored
 original (no "לקהל"/"בערב" qualifiers, no folding pool hours into the
 separate-bathing sentence on fridays) — it preserves the same facts for the
 model to read, it does not attempt to reproduce the original's exact prose.
+
+v2.1 adds week-alternation for weekly defaults only: a weekday default may
+carry `separate_b`, an alternate רחצה נפרדת list used on "week B" instead of
+`separate`. Which week is which is decided by `alternation_anchor` (an ISO
+date of some Sunday that starts a week A) stored on the month. Both are
+optional and only ever apply to weekly defaults — an exception has no
+"other week" to alternate with, so exceptions never carry `separate_b`.
+Real-world precedent: the club's separate-bathing schedule keeps fixed time
+slots but flips which gender gets which slot every other week.
 """
 
 import datetime
@@ -36,6 +45,9 @@ HEBREW_MONTHS = [
 
 # The three v2 list categories, in the order they render.
 LIST_KEYS = ("announcements", "separate", "events")
+# v2.1: weekly-default-only fields — never meaningful on an exception, so
+# kept out of LIST_KEYS (which normalize_schedule also fills on exceptions).
+WEEKLY_ONLY_KEYS = ("separate_b",)
 _TIME_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
 
 
@@ -116,8 +128,12 @@ def ensure_months(book, today=None):
         key = f"{year:04d}-{month:02d}"
         if get_month(book, key) is None:
             source_key = max(book.get("months", {}), default=None)
-            source_defaults = book["months"][source_key]["weekly_defaults"] if source_key else None
-            book = set_month(book, key, default_schedule_for_month(year, month, weekly_defaults=source_defaults))
+            source_month = book["months"][source_key] if source_key else None
+            source_defaults = source_month["weekly_defaults"] if source_month else None
+            source_anchor = source_month.get("alternation_anchor") if source_month else None
+            book = set_month(book, key, default_schedule_for_month(
+                year, month, weekly_defaults=source_defaults, alternation_anchor=source_anchor,
+            ))
             changed = True
     if not book.get("published") and book.get("months"):
         book = dict(book)
@@ -194,6 +210,12 @@ def normalize_schedule(schedule):
             entry.setdefault(key, None)
         return entry
 
+    def _fill_weekly_default_keys(entry):
+        entry = _fill_list_keys(entry)
+        for key in WEEKLY_ONLY_KEYS:
+            entry.setdefault(key, None)
+        return entry
+
     def _migrate_exception(entry):
         entry = _fill_list_keys(entry)
         note = entry.pop("note", None)
@@ -215,17 +237,20 @@ def normalize_schedule(schedule):
         return entry
 
     schedule["weekly_defaults"] = {
-        k: _fill_list_keys(v) for k, v in schedule.get("weekly_defaults", {}).items()
+        k: _fill_weekly_default_keys(v) for k, v in schedule.get("weekly_defaults", {}).items()
     }
+    schedule.setdefault("alternation_anchor", None)
     schedule["exceptions"] = {
         k: _migrate_exception(v) for k, v in schedule.get("exceptions", {}).items()
     }
     return schedule
 
 
-def default_schedule_for_month(year, month, weekly_defaults=None):
+def default_schedule_for_month(year, month, weekly_defaults=None, alternation_anchor=None):
     """Pre-fills a month from the given (or a sane fallback) weekly default
-    hours — the starting point staff then only need to edit exceptions on."""
+    hours — the starting point staff then only need to edit exceptions on.
+    `alternation_anchor` carries the רחצה נפרדת week-A/B anchor forward too,
+    so parity stays continuous across a month rollover (see ensure_months)."""
     first = datetime.date(year, month, 1)
     next_month = datetime.date(year + (month == 12), (month % 12) + 1, 1)
     last = next_month - datetime.timedelta(days=1)
@@ -245,6 +270,7 @@ def default_schedule_for_month(year, month, weekly_defaults=None):
         "end_date": last.isoformat(),
         "weekly_defaults": weekly_defaults,
         "exceptions": {},
+        "alternation_anchor": alternation_anchor,
     })
 
 
@@ -272,15 +298,68 @@ def _join_entries(entries):
     return clauses
 
 
-def _resolve_day(date, weekly_defaults, exceptions):
+def week_parity(date, anchor_iso):
+    """0 = "week A", 1 = "week B" — which side of the two-week רחצה נפרדת
+    alternation `date` falls on, relative to `anchor_iso` (an ISO date of
+    some Sunday defined to be week A). Compares Sunday-of-week to
+    Sunday-of-week so any weekday in the same calendar week gets the same
+    parity. `//` and `%` on Python ints are floor-based, so this is correct
+    for dates before the anchor too — never returns a negative parity."""
+    if not anchor_iso:
+        return 0
+    sunday = date - datetime.timedelta(days=(date.weekday() + 1) % 7)
+    anchor = datetime.date.fromisoformat(anchor_iso)
+    anchor_sunday = anchor - datetime.timedelta(days=(anchor.weekday() + 1) % 7)
+    weeks = (sunday - anchor_sunday).days // 7
+    return weeks % 2
+
+
+_GENDER_MIRROR = {"גברים": "נשים", "נשים": "גברים"}
+
+
+def _mirror_gender_entries(entries):
+    """Swaps גברים/נשים in each entry's label, keeping times and any
+    non-gender label untouched — the "week B is just week A with the
+    genders swapped" rule staff described, computed rather than requiring
+    a second hand-typed copy."""
+    return [{**e, "label": _GENDER_MIRROR.get(e["label"], e["label"])} for e in entries]
+
+
+def effective_weekday_default(weekly_defaults, date, anchor_iso=None):
+    """The weekday's default dict, with `separate` resolved for whichever of
+    the two alternating weeks `date` falls on (2026-08-16: alternation is
+    now the automatic default, not opt-in).
+
+    `separate` (week A) and `separate_b` (week B) are two independently
+    stored slots — either can be null, meaning "not explicitly set, derive
+    it from the other one." Whichever slot the current week points at wins
+    outright if it's been explicitly set; only when it's still null does
+    this fall back to a live gender-mirror of the OTHER slot. Once a slot
+    has been explicitly saved (even to the same values a mirror would have
+    produced), it's frozen — editing the other slot afterward never
+    silently overwrites it. No anchor at all means no alternation:
+    `separate` applies every week, exactly as before v2.1."""
+    default = weekly_defaults.get(str(date.weekday()), {})
+    is_b = week_parity(date, anchor_iso) == 1
+    primary = default.get("separate_b") if is_b else default.get("separate")
+    if primary is None:
+        other = default.get("separate") if is_b else default.get("separate_b")
+        primary = _mirror_gender_entries(other) if other is not None else None
+    if primary is not None:
+        default = {**default, "separate": primary}
+    return default
+
+
+def _resolve_day(date, weekly_defaults, exceptions, anchor_iso=None):
     """Merges a day's weekly default with any exception override. For the
     three list categories: a key absent from the exception inherits the
     weekday default; a key present (including `[]`) replaces it outright —
     `..._explicit` flags which happened, since "[] because nothing was set"
     and "[] because it was explicitly cleared" render differently (the
-    latter is how "אין רחצה נפרדת" is expressed)."""
-    weekday = date.weekday()
-    default = weekly_defaults.get(str(weekday), {})
+    latter is how "אין רחצה נפרדת" is expressed). `anchor_iso` (the month's
+    `alternation_anchor`) picks week A vs week B for רחצה נפרדת — see
+    effective_weekday_default."""
+    default = effective_weekday_default(weekly_defaults, date, anchor_iso)
     exc = exceptions.get(date.isoformat(), {})
 
     if exc.get("closed"):
@@ -301,12 +380,12 @@ def _resolve_day(date, weekly_defaults, exceptions):
     return resolved
 
 
-def _day_line(date, weekly_defaults, exceptions):
+def _day_line(date, weekly_defaults, exceptions, anchor_iso=None):
     weekday = date.weekday()
     label = HEBREW_WEEKDAYS[weekday]
     day_str = f"{date.day}.{date.month}"
     prefix = f"* יום {label} {day_str}:"
-    resolved = _resolve_day(date, weekly_defaults, exceptions)
+    resolved = _resolve_day(date, weekly_defaults, exceptions, anchor_iso)
 
     if resolved["closed"]:
         if resolved["announcements"]:
@@ -337,6 +416,7 @@ def render_schedule_text(schedule):
     end = datetime.date.fromisoformat(schedule["end_date"])
     weekly_defaults = schedule["weekly_defaults"]
     exceptions = schedule.get("exceptions", {})
+    anchor_iso = schedule.get("alternation_anchor")
 
     lines = [f"לוח זמנים חודשי - בריכה {schedule['hebrew_month']} {schedule['year']} 🗓️", "כללי"]
     lines.append(
@@ -359,7 +439,7 @@ def render_schedule_text(schedule):
         lines.append("")
         lines.append(f"שבוע {week_days[0].day}.{week_days[0].month}-{week_days[-1].day}.{week_days[-1].month}")
         for d in week_days:
-            lines.append(_day_line(d, weekly_defaults, exceptions))
+            lines.append(_day_line(d, weekly_defaults, exceptions, anchor_iso))
 
     return "\r\n".join(lines)
 

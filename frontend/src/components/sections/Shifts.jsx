@@ -8,6 +8,7 @@ import Button from '../ui/Button'
 import Dialog from '../ui/Dialog'
 import Switch from '../ui/Switch'
 import ConfirmButton from '../ui/ConfirmButton'
+import { Textarea } from '../ui/Input'
 
 function RosterCellSuggestion({ proposal, pending }) {
   const ref = useRef(null)
@@ -72,10 +73,11 @@ function QuestionsPanel({ questions, onSubmit, onCancel, submitting }) {
         {questions.map((q, i) => (
           <div key={i}>
             <div className="mb-1 text-xs font-semibold text-ink-muted">{q.worker_name}: {q.question}</div>
-            <input
+            <Textarea
+              rows={1}
               value={drafts[i]}
               onChange={(e) => setDrafts({ ...drafts, [i]: e.target.value })}
-              className="w-full rounded-lg border border-border bg-white px-2.5 py-1.5 text-sm focus-visible:border-primary"
+              className="w-full text-sm"
               placeholder="תשובה..."
             />
           </div>
@@ -430,12 +432,14 @@ export default function Shifts() {
                   )
                 })}
                 <div className="border-b border-border-subtle px-2 py-1.5">
-                  <input
+                  <Textarea
+                    rows={1}
+                    size="xs"
                     value={week.weekly_notes[w.id] || ''}
                     onChange={(e) => setWeeklyNote(w.id, e.target.value)}
                     onBlur={() => persist(week)}
                     placeholder="הערה לשבוע הזה..."
-                    className="w-full rounded-md border border-border bg-white px-2 py-1 text-2xs focus-visible:border-primary"
+                    className="w-full"
                   />
                 </div>
                 {proposal?.anchor?.kind === 'roster_cell' && proposal.anchor.worker_id === w.id && (
@@ -474,12 +478,12 @@ export default function Shifts() {
             <div key={i}>
               <div className="flex min-w-0 items-start gap-2">
                 <span className="mt-2 shrink-0 font-extrabold text-primary">·</span>
-                <textarea
+                <Textarea
+                  rows={1}
                   value={rule}
                   onChange={(e) => setRuleText(i, e.target.value)}
                   onBlur={() => persistRules(rules)}
-                  rows={1}
-                  className="min-h-9 min-w-0 flex-1 resize-y break-words rounded-lg border border-border bg-white px-2 py-1.5 text-sm focus-visible:border-primary"
+                  className="min-h-9 min-w-0 flex-1 break-words text-sm"
                 />
                 <ConfirmButton onConfirm={() => deleteRule(i)} disabled={Boolean(proposal)} />
               </div>
@@ -496,12 +500,18 @@ export default function Shifts() {
           <NewRuleSuggestion proposal={proposal} pending={pending} />
         )}
         <div className="mt-2.5 flex items-start gap-2 border-t border-border-subtle pt-2.5">
-          <input
+          <Textarea
+            rows={1}
             value={newRule}
             onChange={(e) => setNewRule(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && addRule()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                addRule()
+              }
+            }}
             placeholder='למשל: "אין לשבץ את דנה ומאיה יחד"'
-            className="min-w-0 flex-1 rounded-lg border border-border bg-white px-2.5 py-1.5 text-sm focus-visible:border-primary"
+            className="min-w-0 flex-1 text-sm"
           />
           <button
             type="button"
@@ -540,12 +550,13 @@ function GeneralNotesEditor({ worker, roster, onSaved, onError }) {
 
   return (
     <div className="flex flex-col items-start gap-2">
-      <textarea
+      <Textarea
+        rows={2}
+        size="sm"
         value={text}
         onChange={(e) => setText(e.target.value)}
-        rows={2}
         placeholder='למשל: "לא יכול לפני 16:00 — עבודה במשרד"'
-        className="min-h-14 w-full resize-y rounded-lg border border-border bg-white px-2.5 py-1.5 text-xs focus-visible:border-primary"
+        className="min-h-14 w-full"
       />
       <button
         disabled={!dirty || saving}

@@ -97,6 +97,25 @@ def _parse_month_title(title):
     return None
 
 
+def _is_tab_visible(t, now=None):
+    """History doesn't matter operationally — only the current year is
+    visible to the app, plus December of the previous year while we're
+    still in January (so there's always at least one full past month to
+    look back on, even on day 1). Self-maintaining, no stored state, no
+    scheduled job: the same tab silently drops out of view the moment the
+    year rolls past it. Pinned single-tab mode (see COMPLAINTS_SHEET_TAB)
+    is always visible. Applied at read time only — _list_tabs, tab
+    creation, and every write path are untouched, so nothing is ever
+    deleted from the sheet; a hidden month is still there if opened
+    directly in Drive."""
+    if t["key"] == PINNED_KEY:
+        return True
+    now = now or datetime.datetime.now()
+    if t["year"] == now.year:
+        return True
+    return now.month == 1 and t["year"] == now.year - 1 and t["month"] == 12
+
+
 def _invalidate_tabs_cache():
     global _tabs_cache, _tabs_cache_at
     _tabs_cache = None
@@ -279,7 +298,7 @@ def _format_phone(phone):
 
 COLUMN_KEYS = [
     "customer_name", "customer_id", "customer_phone", "date_raised", "logged_by",
-    "details", "topic", "assigned_date", "handled_by", "resolution", "resolved_date",
+    "details", "topic", "assigned_to", "handled_by", "resolution", "resolved_date",
 ]
 
 # The sheet's תחום column only ever holds one of these three. One source of
@@ -333,12 +352,16 @@ def get_complaints(tab=None):
 
 
 def get_all_complaints():
-    """Every month's complaints in one batchGet round-trip, in tab order
-    (newest first — see _list_tabs). Backs the all-months dashboard view and
-    the agent's search pool: search should be able to find an old complaint
-    the same way the staff search bar can, without a per-tab read loop."""
+    """Every *visible* month's complaints in one batchGet round-trip, in tab
+    order (newest first — see _list_tabs). Backs the all-months dashboard
+    view and the agent's search pool: search should be able to find an old
+    complaint the same way the staff search bar can, without a per-tab read
+    loop. Scoped to _is_tab_visible's current-year window, same as
+    list_months() — the agent shouldn't reason over history the UI hides,
+    and it also keeps this from ever going back to reading years of tabs on
+    every call."""
     service = _get_service()
-    tabs = _list_tabs(service)
+    tabs = [t for t in _list_tabs(service) if _is_tab_visible(t)]
     if not tabs:
         return []
 
@@ -357,9 +380,11 @@ def get_all_complaints():
 def list_months():
     """Month inventory for GET /api/complaints/months — newest first, each as
     {key, tab, hebrew_month, year, is_current}. Pinned-tab mode (see
-    COMPLAINTS_SHEET_TAB) returns exactly one entry."""
+    COMPLAINTS_SHEET_TAB) returns exactly one entry. Scoped to
+    _is_tab_visible's current-year window — older tabs still exist on the
+    sheet, they just don't show up here."""
     service = _get_service()
-    tabs = _list_tabs(service)
+    tabs = [t for t in _list_tabs(service) if _is_tab_visible(t)]
     current = _resolve_tab(service)
     return [
         {
@@ -374,7 +399,7 @@ def list_months():
 
 
 def update_complaint(row, *, tab=None, handled_by=None, resolution=None, resolved_date=None,
-                      assigned_date=None, details=None, topic=None,
+                      assigned_to=None, details=None, topic=None,
                       customer_name=None, customer_id=None, customer_phone=None,
                       logged_by=None, raw=False):
     """Writes back into one existing row of the פניות ציבור sheet. Only the
@@ -405,7 +430,7 @@ def update_complaint(row, *, tab=None, handled_by=None, resolution=None, resolve
         "customer_id": customer_id,
         "customer_phone": customer_phone,
         "logged_by": logged_by,
-        "assigned_date": assigned_date,
+        "assigned_to": assigned_to,
         "handled_by": handled_by,
         "resolution": resolution,
         "resolved_date": resolved_date,
@@ -452,12 +477,16 @@ def append_complaint(tab, record, service=None):
 
 
 def create_complaint(date, *, customer_name="", customer_id="", customer_phone="",
-                      details="", topic="אחר", logged_by=None):
+                      details="", topic="אחר", logged_by=None, assigned_to=""):
     """Creates a brand-new, unresolved complaint row on the tab for `date` (a
     datetime.date/datetime — the only place a year exists, since column D has
     none), creating that month's tab first if it doesn't exist. Backs both
-    the duplicate feature (copies who/what, always lands as fresh-open) and
-    manual creation. Returns {month_key, month_tab, row}."""
+    the duplicate feature (copies who/what, always lands as fresh-open — but
+    never assigned_to, see DuplicateDialog's own "prior handling state isn't
+    copied" note) and manual creation, where assigned_to is a real optional
+    field (08-16: staff can name who a manually-logged complaint is for at
+    creation time, not just via a later assign action). Returns
+    {month_key, month_tab, row}."""
     if topic not in TOPICS:
         raise ValueError(f"topic must be one of {TOPICS} (got {topic!r})")
     service = _get_service()
@@ -470,6 +499,7 @@ def create_complaint(date, *, customer_name="", customer_id="", customer_phone="
         "logged_by": logged_by or "קבלה",
         "details": details,
         "topic": topic,
+        "assigned_to": assigned_to,
     }
     row = append_complaint(tab, record, service=service)
     return {"month_key": _key_for_tab(service, tab), "month_tab": tab, "row": row}

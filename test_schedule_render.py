@@ -141,3 +141,174 @@ def test_normalize_is_idempotent_and_pure():
     twice = schedule_render.normalize_schedule(schedule_render.normalize_schedule(original))
     assert twice == schedule_render.normalize_schedule(original)
     assert original == snapshot, "normalize_schedule must not mutate its input"
+
+
+# ============================================================
+# v2.1 — week-alternating רחצה נפרדת (2026-08-16)
+# ============================================================
+
+def test_normalize_fills_separate_b_and_anchor_defaults():
+    migrated = schedule_render.normalize_schedule(
+        {"hebrew_month": "x", "year": 2026, "start_date": "2026-01-01", "end_date": "2026-01-01",
+         "weekly_defaults": {"6": {"pool": "06:00-22:00"}}, "exceptions": {}}
+    )
+    assert migrated["weekly_defaults"]["6"]["separate_b"] is None
+    assert migrated["alternation_anchor"] is None
+    # idempotent with the new key present, same as test_normalize_is_idempotent_and_pure
+    assert schedule_render.normalize_schedule(migrated) == migrated
+
+
+def test_no_anchor_means_no_alternation():
+    """No anchor at all is the only thing that fully disables alternation —
+    separate applies every week, exactly as before v2.1."""
+    weekly_defaults = {"6": {"separate": [{"label": "נשים", "time": "13:00-15:00"}], "separate_b": None}}
+    sunday_b = datetime.date(2026, 7, 5)
+    resolved = schedule_render._resolve_day(sunday_b, weekly_defaults, {})
+    assert resolved["separate"] == [{"label": "נשים", "time": "13:00-15:00"}]
+
+
+def test_separate_b_absent_auto_mirrors_by_default():
+    """2026-08-16: alternation is the automatic default, not opt-in — an
+    anchor plus only `separate` filled in is enough. Week B, with no
+    separate_b stored, must resolve to a live gender-mirror of `separate`,
+    not the unmirrored value and not an empty result."""
+    weekly_defaults = {"6": {"separate": [{"label": "נשים", "time": "13:00-15:00"}], "separate_b": None}}
+    sunday_a = datetime.date(2026, 6, 28)
+    sunday_b = datetime.date(2026, 7, 5)
+    anchor = "2026-06-28"
+
+    resolved_a = schedule_render._resolve_day(sunday_a, weekly_defaults, {}, anchor)
+    assert resolved_a["separate"] == [{"label": "נשים", "time": "13:00-15:00"}]
+
+    resolved_b = schedule_render._resolve_day(sunday_b, weekly_defaults, {}, anchor)
+    assert resolved_b["separate"] == [{"label": "גברים", "time": "13:00-15:00"}]
+
+
+def test_separate_absent_auto_mirrors_symmetrically_from_separate_b():
+    """The fallback works in the other direction too — filling in only
+    separate_b (e.g. staff happened to edit a week-B day first) must still
+    produce a sensible week-A value via mirror, not an empty result."""
+    weekly_defaults = {"6": {"separate": None, "separate_b": [{"label": "גברים", "time": "13:00-15:00"}]}}
+    sunday_a = datetime.date(2026, 6, 28)
+    anchor = "2026-06-28"
+    resolved_a = schedule_render._resolve_day(sunday_a, weekly_defaults, {}, anchor)
+    assert resolved_a["separate"] == [{"label": "נשים", "time": "13:00-15:00"}]
+
+
+def test_explicit_separate_b_is_frozen_not_overwritten_by_mirror():
+    """Once separate_b has been explicitly saved — even to a value that
+    deliberately isn't a clean mirror of separate, e.g. a one-off manual
+    correction — it must win outright over the live-mirror fallback. This
+    is the "won't be mirrored from the modified version" guarantee: editing
+    one week's value must never silently clobber the other week's already-
+    stored value."""
+    weekly_defaults = {
+        "6": {
+            "separate": [{"label": "נשים", "time": "13:00-15:00"}],
+            "separate_b": [{"label": "גברים", "time": "14:00-16:00"}],  # deliberately not a pure time-mirror
+        }
+    }
+    anchor = "2026-06-28"
+    resolved_b = schedule_render._resolve_day(datetime.date(2026, 7, 5), weekly_defaults, {}, anchor)
+    assert resolved_b["separate"] == [{"label": "גברים", "time": "14:00-16:00"}]
+
+
+def test_mirror_gender_entries_only_swaps_known_gender_labels():
+    entries = [
+        {"label": "נשים", "time": "13:00-15:00"},
+        {"label": "גברים", "time": "19:00-22:00"},
+        {"label": "קייטנת שחייה", "time": "08:30-13:00"},
+    ]
+    mirrored = schedule_render._mirror_gender_entries(entries)
+    assert mirrored == [
+        {"label": "גברים", "time": "13:00-15:00"},
+        {"label": "נשים", "time": "19:00-22:00"},
+        {"label": "קייטנת שחייה", "time": "08:30-13:00"},
+    ]
+
+
+def test_week_alternation_flips_gender_by_parity():
+    weekly_defaults = {
+        "6": {  # ראשון
+            "separate": [{"label": "נשים", "time": "13:00-15:00"}],
+            "separate_b": [{"label": "גברים", "time": "13:00-15:00"}],
+        }
+    }
+    anchor = "2026-06-28"  # a Sunday, defined as week A
+    cases = [
+        ("2026-06-28", "נשים"),  # week A
+        ("2026-07-05", "גברים"),  # week B
+        ("2026-07-12", "נשים"),  # week A
+        ("2026-07-19", "גברים"),  # week B
+        ("2026-07-26", "נשים"),  # week A
+        ("2026-08-02", "גברים"),  # week B
+    ]
+    for date_iso, expected_label in cases:
+        date = datetime.date.fromisoformat(date_iso)
+        resolved = schedule_render._resolve_day(date, weekly_defaults, {}, anchor)
+        assert resolved["separate"][0]["label"] == expected_label, date_iso
+
+    # A weekday in the same calendar week as a Sunday must share its parity.
+    monday_after_b_sunday = datetime.date(2026, 7, 6)
+    assert schedule_render.week_parity(monday_after_b_sunday, anchor) == 1
+
+    # Dates before the anchor still resolve to a valid, consistent parity.
+    before_anchor = datetime.date(2026, 6, 21)
+    assert schedule_render.week_parity(before_anchor, anchor) in (0, 1)
+    assert schedule_render.week_parity(before_anchor, anchor) == 1  # one week before an A week is a B week
+
+
+def test_exception_separate_overrides_alternating_default_entirely():
+    """An exception's `separate` (even []) still wins outright over either
+    week's default — alternation only touches which default applies, not
+    the exception-overrides-default rule itself."""
+    weekly_defaults = {
+        "6": {
+            "separate": [{"label": "נשים", "time": "13:00-15:00"}],
+            "separate_b": [{"label": "גברים", "time": "13:00-15:00"}],
+        }
+    }
+    exceptions = {"2026-07-05": {"separate": []}}  # week B Sunday, explicitly cleared
+    resolved = schedule_render._resolve_day(datetime.date(2026, 7, 5), weekly_defaults, exceptions, "2026-06-28")
+    assert resolved["separate"] == []
+    assert resolved["separate_explicit"] is True
+
+
+def test_render_schedule_text_reflects_alternation():
+    schedule = schedule_render.normalize_schedule({
+        "hebrew_month": "יולי", "year": 2026,
+        "start_date": "2026-06-28", "end_date": "2026-07-11",
+        "weekly_defaults": {
+            "6": {
+                "separate": [{"label": "נשים", "time": "13:00-15:00"}],
+                "separate_b": [{"label": "גברים", "time": "13:00-15:00"}],
+            }
+        },
+        "exceptions": {},
+        "alternation_anchor": "2026-06-28",
+    })
+    text = schedule_render.render_schedule_text(schedule)
+    lines = {l.split(":", 1)[0].strip(): l for l in text.split("\r\n") if l.startswith("*")}
+    assert "נשים" in lines["* יום ראשון 28.6"]  # week A
+    assert "גברים" in lines["* יום ראשון 5.7"]  # week B
+
+
+def test_pdf_source_weeks_reproduce_exact_alternation():
+    """Regression against the real club sheet (~/Downloads/לוח_פעילות_
+    בריכה_יולי_2026_מעודכן.pdf, extracted via `pdftotext -bbox-layout`):
+    ראשון alternates נשים/גברים 13:00-15:00 across these exact 6 weeks, in
+    this exact order, from anchor 2026-06-28."""
+    weekly_defaults = {
+        "6": {
+            "separate": [{"label": "נשים", "time": "13:00-15:00"}],
+            "separate_b": [{"label": "גברים", "time": "13:00-15:00"}],
+        }
+    }
+    anchor = "2026-06-28"
+    pdf_weeks = [
+        ("2026-06-28", "נשים"), ("2026-07-05", "גברים"), ("2026-07-12", "נשים"),
+        ("2026-07-19", "גברים"), ("2026-07-26", "נשים"), ("2026-08-02", "גברים"),
+    ]
+    for date_iso, expected in pdf_weeks:
+        resolved = schedule_render._resolve_day(datetime.date.fromisoformat(date_iso), weekly_defaults, {}, anchor)
+        assert resolved["separate"][0]["label"] == expected, date_iso

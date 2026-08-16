@@ -83,7 +83,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
 
   return (
     <div
-      className={`flex h-full shrink-0 flex-col overflow-hidden border-s border-border bg-surface ${
+      className={`flex h-full shrink-0 flex-col overflow-hidden border-s border-border bg-[#d1e3f3] ${
         reduceMotion ? '' : 'transition-[width] duration-200 ease-out'
       }`}
       style={{ width: open ? 380 : 56 }}
@@ -238,12 +238,9 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
         <Textarea
           ref={textareaRef}
           rows={1}
+          maxHeight={160}
           value={input}
-          onChange={(e) => {
-            setInput(e.target.value)
-            e.target.style.height = 'auto'
-            e.target.style.height = `${Math.min(e.target.scrollHeight, 160)}px`
-          }}
+          onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault()
