@@ -238,21 +238,22 @@ async def agent_actions_list():
 @app.post("/api/agent")
 async def agent_propose(req: AgentRequest):
     try:
-        return agent.propose(req.staff_message, req.session_id)
+        return agent.turn(req.staff_message, req.session_id)
     except Exception as e:
-        # agent.propose() already turns every model mistake into a clean
-        # {"action":"unsupported",...} shape internally — reaching this
-        # branch means an actual infra failure (all LLM providers down,
-        # a context builder hitting a real I/O error), not a model slip-up.
-        logger.error(f"Agent propose failed: {e}")
-        raise HTTPException(status_code=502, detail="הסוכן לא הצליח לנסח הצעה. נסה שוב.")
+        # agent.turn() already turns every model/tool mistake it can
+        # attribute to a specific cause into Hebrew text or a validation
+        # error inside the loop — reaching this branch means an actual
+        # infra failure (all LLM providers down, a context builder hitting
+        # a real I/O error), not something a model slip-up caused.
+        logger.error(f"Agent turn failed: {e}")
+        raise HTTPException(status_code=502, detail="הסוכן לא הצליח להשיב. נסה שוב.")
 
 
 @app.post("/api/agent/reject")
 async def agent_reject(req: AgentSessionRequest):
-    # Rejection deliberately keeps task memory (unlike apply/reset) — a
-    # reject is usually followed by a correction, and the router needs the
-    # rejected proposal to resolve it against.
+    # Rejects the head of the session's pending-proposal queue — the
+    # conversation itself is kept (unlike reset) so a follow-up correction
+    # still has full context to work from.
     agent.reject(req.session_id)
     return {"status": "ok"}
 

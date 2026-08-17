@@ -164,6 +164,16 @@ def judge_json(prompt):
     return llm_providers.one_shot_json(_providers, prompt)
 
 
+def get_providers():
+    """Exposes the configured provider chain for callers that need the raw
+    multi-turn/tool-calling primitives in llm_providers.py directly (the
+    staff agent's tool loop, agent.py) rather than the one-shot/chat-session
+    wrappers above."""
+    if _providers is None:
+        raise RuntimeError("No LLM providers configured — call configure_providers() first.")
+    return _providers
+
+
 DEFAULT_TIMEOUT_MS = 30000
 
 

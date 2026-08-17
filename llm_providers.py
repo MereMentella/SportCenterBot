@@ -14,6 +14,7 @@ This is only used for the chat-reply path (bot_core.BotModel.start_chat()).
 run_tests.py's QA judge calls Gemini directly and is untouched.
 """
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -195,6 +196,177 @@ def one_shot_json(providers, prompt):
                 ),
             )
             return resp.text
+        except Exception as e:
+            errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
+            continue
+    raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+
+
+def _gemini_contents(messages):
+    """Internal message list -> Gemini Content list. Gemini has no "tool"
+    role — a function result goes back as a "user"-role Content carrying a
+    function_response Part (this is the documented Gemini convention, not a
+    guess); an assistant turn with tool_calls becomes a "model"-role Content
+    with one function_call Part per call (plus a text Part if the model also
+    said something alongside the calls)."""
+    contents = []
+    for m in messages:
+        role = m["role"]
+        if role == "user":
+            contents.append(genai_types.Content(role="user", parts=[genai_types.Part(text=m["content"])]))
+        elif role == "tool":
+            contents.append(genai_types.Content(role="user", parts=[
+                genai_types.Part(function_response=genai_types.FunctionResponse(
+                    id=m.get("tool_call_id"), name=m["name"], response={"result": m["content"]},
+                ))
+            ]))
+        else:  # assistant
+            parts = []
+            for tc in m.get("tool_calls") or []:
+                parts.append(genai_types.Part(
+                    function_call=genai_types.FunctionCall(id=tc["id"], name=tc["name"], args=tc["args"]),
+                    # Gemini 3 rejects a replayed function_call part in a
+                    # multi-turn tool conversation without its original
+                    # thought_signature, even with thinking disabled (400
+                    # INVALID_ARGUMENT, confirmed live) — must round-trip the
+                    # exact bytes the model returned, not merely reconstruct
+                    # the call. Stashed under this provider-scoped key by
+                    # _parse_gemini_tool_response below; absent for a
+                    # tool_call replayed from a non-Gemini provider's turn.
+                    thought_signature=tc.get("_gemini_thought_signature"),
+                ))
+            if m.get("content"):
+                parts.append(genai_types.Part(text=m["content"]))
+            contents.append(genai_types.Content(role="model", parts=parts))
+    return contents
+
+
+def _gemini_tools(tools):
+    if not tools:
+        return None
+    return [genai_types.Tool(function_declarations=[
+        genai_types.FunctionDeclaration(
+            name=t["name"], description=t["description"], parameters=t["parameters"],
+        )
+        for t in tools
+    ])]
+
+
+def _parse_gemini_tool_response(resp, provider_name):
+    parts = (resp.candidates[0].content.parts if resp.candidates and resp.candidates[0].content else None) or []
+    tool_calls, text_chunks = [], []
+    for i, part in enumerate(parts):
+        if part.function_call is not None:
+            fc = part.function_call
+            tool_calls.append({
+                # Gemini's FunctionCall.id is usually None for a single call;
+                # synthesize a stable per-response id so downstream code (and
+                # the "tool" message that answers it) always has one to key
+                # on, matching OpenAI's shape where every call gets a real id.
+                "id": fc.id or f"{provider_name}-{i}",
+                "name": fc.name,
+                "args": dict(fc.args) if fc.args else {},
+                # Must be replayed verbatim on this call's Part if the
+                # conversation continues — see _gemini_contents. None for
+                # any other provider; harmless there, never read.
+                "_gemini_thought_signature": part.thought_signature,
+            })
+        elif part.text and not part.thought:
+            # part.thought=True marks an internal reasoning fragment, not
+            # the reply — thinking_budget=0 usually suppresses these, but a
+            # short thought part ("Thought"-style scratch text) was observed
+            # slipping through anyway on at least one live call, prefixed
+            # onto the real answer. Never show it regardless of budget.
+            text_chunks.append(part.text)
+    return {"text": "".join(text_chunks) or None, "tool_calls": tool_calls}
+
+
+def _openai_messages(system_instruction, messages):
+    out = [{"role": "system", "content": system_instruction}]
+    for m in messages:
+        role = m["role"]
+        if role == "tool":
+            out.append({"role": "tool", "tool_call_id": m["tool_call_id"], "content": m["content"]})
+        elif role == "assistant" and m.get("tool_calls"):
+            out.append({
+                "role": "assistant",
+                "content": m.get("content"),
+                "tool_calls": [
+                    {"id": tc["id"], "type": "function",
+                     "function": {"name": tc["name"], "arguments": json.dumps(tc["args"])}}
+                    for tc in m["tool_calls"]
+                ],
+            })
+        else:
+            out.append({"role": role, "content": m.get("content") or ""})
+    return out
+
+
+def _openai_tools(tools):
+    if not tools:
+        return None
+    return [
+        {"type": "function", "function": {
+            "name": t["name"], "description": t["description"], "parameters": t["parameters"],
+        }}
+        for t in tools
+    ]
+
+
+def _parse_openai_tool_response(message):
+    tool_calls = [
+        {"id": tc.id, "name": tc.function.name, "args": json.loads(tc.function.arguments or "{}")}
+        for tc in (message.tool_calls or [])
+    ]
+    return {"text": message.content, "tool_calls": tool_calls}
+
+
+def tool_chat(providers, system_instruction, messages, tools):
+    """Multi-turn, native tool-calling completion tried across the provider
+    chain — the primitive the staff agent's tool loop runs on (agent.py).
+    Unlike one_shot_json/FallbackChatSession, this never validates or parses
+    JSON out of free text: tool calls come back as structured
+    name+args from the provider's own function-calling machinery.
+
+    `messages` is provider-agnostic: {"role": "user", "content": str} |
+    {"role": "assistant", "content": str|None, "tool_calls": [{"id","name","args"}]} |
+    {"role": "tool", "tool_call_id": str, "name": str, "content": str}.
+    `tools` is a list of {"name", "description", "parameters": <JSON Schema>}.
+
+    Returns {"provider": name, "text": str|None, "tool_calls": [...]} from
+    the first provider that answers; raises RuntimeError with every
+    provider's error if none do — same fail-loud contract as one_shot_json,
+    since a silent empty result here would look like "the agent chose to say
+    nothing" rather than "every provider is down"."""
+    errors = []
+    for name, spec, client in providers:
+        try:
+            if spec["kind"] == "openai":
+                resp = client.chat.completions.create(
+                    model=spec["model"],
+                    messages=_openai_messages(system_instruction, messages),
+                    tools=_openai_tools(tools),
+                    timeout=30,
+                )
+                parsed = _parse_openai_tool_response(resp.choices[0].message)
+            else:
+                resp = client.models.generate_content(
+                    model=spec["model"],
+                    contents=_gemini_contents(messages),
+                    config=genai_types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        http_options=genai_types.HttpOptions(timeout=30000),
+                        tools=_gemini_tools(tools),
+                        # Same truncation risk one_shot_json disables thinking
+                        # for (see that function's comment) — a tool-call
+                        # response is short and structured either way, so
+                        # there's no reasoning payoff worth the output-budget
+                        # risk here either.
+                        thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
+                    ),
+                )
+                parsed = _parse_gemini_tool_response(resp, name)
+            return {"provider": name, **parsed}
         except Exception as e:
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
             continue

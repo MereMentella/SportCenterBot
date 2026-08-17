@@ -9,9 +9,9 @@ import { Textarea } from './ui/Input'
 export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId, onSessionId }) {
   const [history, setHistory] = useState([])
   const [input, setInput] = useState('')
-  const [stage, setStage] = useState(null) // null | 'routing' | 'drafting'
+  const [thinking, setThinking] = useState(false)
   const [actions, setActions] = useState([])
-  const { proposal, status, error, propose, clear } = usePendingProposal()
+  const { proposal, pendingCount, propose, clear } = usePendingProposal()
 
   const textareaRef = useRef(null)
 
@@ -21,50 +21,34 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
 
   async function handleSend(text) {
     const message = (text ?? input).trim()
-    if (!message || stage) return
+    if (!message || thinking) return
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
     setHistory((h) => [...h, { role: 'staff', text: message }])
-    setStage('routing')
+    setThinking(true)
     try {
-      // Two visible beats: routing to an action, then drafting its params —
-      // the two real LLM calls propose() makes under the hood, surfaced so
-      // the extra latency reads as work rather than lag.
-      const routingTimer = setTimeout(() => setStage('drafting'), 700)
+      // The agent may call several tools in sequence before answering (or
+      // none at all) — there's no fixed number of beats to fake anymore,
+      // so this is a single "thinking" state rather than staged ones.
       const result = await proposeAgentChange(message, sessionId)
-      clearTimeout(routingTimer)
 
       // The backend mints a session id on first contact — every response
       // carries it back so the next request can send it and get memory.
       if (result.session_id && result.session_id !== sessionId) onSessionId?.(result.session_id)
 
-      if (result.action === 'cancelled') {
-        setHistory((h) => [...h, { role: 'agent', text: result.message }])
-        clear()
-      } else if (result.action === 'clarify') {
-        // No proposal_id, nothing stored client-side — the backend holds
-        // the open task. Whatever the staff member types next is sent as a
-        // plain follow-up and the server resolves it as the answer.
-        setHistory((h) => [...h, { role: 'agent', text: result.question }])
-      } else if (result.action === 'abandoned') {
-        setHistory((h) => [...h, { role: 'agent', text: result.message }])
-      } else if (result.action === 'answer') {
-        // A genuine question, not a data change — plain text back, no
-        // proposal card, no task state to track.
-        setHistory((h) => [...h, { role: 'agent', text: result.answer }])
-      } else if (result.action === 'unsupported') {
-        setHistory((h) => [...h, { role: 'agent', text: result.reason || 'לא הבנתי את הבקשה, אפשר לנסח מחדש?' }])
-      } else {
-        setHistory((h) => [...h, { role: 'agent', text: `הצעה מוכנה — ${result.label}`, proposalId: result.proposal_id }])
-        propose(result)
-        // The moment a proposal is ready, jump the content pane to where it
-        // will land — the approve/reject controls live there, not here.
-        onJumpToSection(result.section)
+      setHistory((h) => [...h, { role: 'agent', text: result.text }])
+      if (result.proposals?.length) {
+        propose(result.proposals)
+        // The moment a proposal is ready, jump the content pane to where the
+        // first one will land — the approve/reject controls live there, not
+        // here. Later ones in the same batch surface there too, in order,
+        // as each one ahead of it is approved or rejected.
+        onJumpToSection(result.proposals[0].section)
       }
     } catch (e) {
       setHistory((h) => [...h, { role: 'agent', text: `שגיאה: ${e.message}` }])
     } finally {
-      setStage(null)
+      setThinking(false)
     }
   }
 
@@ -180,10 +164,10 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
             </div>
           )
         )}
-        {/* Never leave a wait state bare — the two beats (routing, then
-            drafting) each get a live pulsing indicator rather than static
-            text, so the latency reads as work. */}
-        {stage && (
+        {/* Never leave a wait state bare — a live pulsing indicator rather
+            than static text, so the latency (which can span several tool
+            calls now) still reads as work rather than lag. */}
+        {thinking && (
           <div className="flex items-center gap-2 self-start rounded-xl rounded-tr-sm border border-border bg-surface-raised px-3.5 py-2.5 shadow-xs">
             <span className="flex gap-1">
               {[0, 1, 2].map((d) => (
@@ -198,39 +182,26 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
                 />
               ))}
             </span>
-            <span className="text-xs text-ink-subtle">
-              {stage === 'routing' ? 'מנתח את הבקשה…' : 'מנסח את השינוי…'}
-            </span>
+            <span className="text-xs text-ink-subtle">חושב/ת…</span>
           </div>
         )}
 
-        {proposal && (
-          <div
-            className={`overflow-hidden rounded-xl border ${reduceMotion ? '' : 'animate-[suggestion-in_180ms_ease-out]'}`}
-            style={{ borderColor: SUGGESTION_COLOR }}
+        {/* Individual proposals render in place, at the anchor, in the
+            content pane — this is just a pointer to how many are queued,
+            not a duplicate of the diff itself. A single free-text message
+            can produce several (e.g. "update the price and post a notice"),
+            reviewed one at a time, oldest first. */}
+        {pendingCount > 0 && (
+          <button
+            onClick={() => proposal && onJumpToSection(proposal.section)}
+            className={`flex items-center justify-between gap-2 self-start rounded-xl border px-3.5 py-2.5 text-right text-xs font-bold text-ink hover:brightness-[0.97] ${
+              reduceMotion ? '' : 'animate-[suggestion-in_180ms_ease-out]'
+            }`}
+            style={{ borderColor: SUGGESTION_COLOR, background: SUGGESTION_BG }}
           >
-            <button
-              onClick={() => onJumpToSection(proposal.section)}
-              className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-right text-2xs font-bold text-ink hover:brightness-[0.97]"
-              style={{ background: SUGGESTION_BG }}
-            >
-              <span>משפיע על: {proposal.label}</span>
-              <Icon name="chevronLeft" className="h-3.5 w-3.5" />
-            </button>
-            <div className="flex flex-col gap-2 p-3.5">
-              <div>
-                <div className="mb-0.5 text-2xs font-bold text-ink-muted">לפני</div>
-                <div className="text-sm text-ink-subtle">{proposal.before}</div>
-              </div>
-              <div>
-                <div className="mb-0.5 text-2xs font-bold text-ink-muted">אחרי</div>
-                <div className="text-sm font-bold text-ink">{proposal.after}</div>
-              </div>
-              <div className="text-2xs text-ink-faint">
-                {status === 'applying' ? 'מעדכן…' : status === 'error' ? `שגיאה: ${error}` : 'האישור נמצא במיקום השינוי, בעמוד'}
-              </div>
-            </div>
-          </div>
+            <span>{pendingCount === 1 ? 'הצעה אחת ממתינה לאישור' : `${pendingCount} הצעות ממתינות לאישור`}</span>
+            <Icon name="chevronLeft" className="h-3.5 w-3.5" />
+          </button>
         )}
       </div>
 
@@ -253,7 +224,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
         <button
           type="button"
           onClick={() => handleSend()}
-          disabled={!!stage || !input.trim()}
+          disabled={thinking || !input.trim()}
           aria-label="שלח"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary text-white shadow-xs hover:bg-primary-hover active:scale-[0.95] disabled:opacity-40 disabled:active:scale-100"
         >

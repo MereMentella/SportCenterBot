@@ -101,7 +101,7 @@ class AgentValidationError(Exception):
 
 class Action:
     def __init__(self, id, label, section, description, examples, context, context_render,
-                 fields, validate, preview, apply, needs_rebuild=False, destructive=False):
+                 fields, validate, preview, apply, needs_rebuild=False, destructive=False, gated=True):
         self.id = id
         self.label = label
         self.section = section
@@ -115,6 +115,16 @@ class Action:
         self._apply = apply
         self.needs_rebuild = needs_rebuild
         self.destructive = destructive
+        # gated=True (default): apply() only runs after a staff member
+        # approves the proposal — the right default for anything that
+        # touches what a member or a real customer record sees (KB,
+        # notices, published schedule, the complaints Sheet). gated=False
+        # is opt-in, set explicitly below on internal-draft actions
+        # (schedule drafts, roster, local complaint-color display) where a
+        # wrong turn costs a click to fix, not a public-facing mistake.
+        # destructive=True always wins regardless of this flag — see
+        # agent.py's dispatch, which gates on `gated or destructive`.
+        self.gated = gated
 
     def build_context(self, staff_message):
         return self._context(staff_message) if self._context else None
@@ -2098,7 +2108,7 @@ ACTIONS = {
             ("announcements", "str", False, 'הודעות/הערות ליום זה, פורמט "טקסט; טקסט" — מחרוזת ריקה מנקה, לא מצוין משאיר ללא שינוי'),
         ],
         validate=_schedule_day_set_validate, preview=_schedule_day_set_preview, apply=_schedule_day_set_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "schedule_day_reset": Action(
         id="schedule_day_reset", label="טבלת שעות חודשית", section="hours",
@@ -2107,7 +2117,7 @@ ACTIONS = {
         context=_ctx_schedule, context_render=_render_schedule_ctx,
         fields=[("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD")],
         validate=_schedule_day_reset_validate, preview=_schedule_day_reset_preview, apply=_schedule_day_reset_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "schedule_weekly_default_set": Action(
         id="schedule_weekly_default_set", label="טבלת שעות חודשית", section="hours",
@@ -2123,7 +2133,7 @@ ACTIONS = {
             ("announcements", "str", False, "הודעות קבועות ליום זה — לא מצוין משאיר ללא שינוי"),
         ],
         validate=_schedule_weekly_default_set_validate, preview=_schedule_weekly_default_set_preview,
-        apply=_schedule_weekly_default_set_apply, needs_rebuild=False, destructive=False,
+        apply=_schedule_weekly_default_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "schedule_day_entry_set": Action(
         id="schedule_day_entry_set", label="טבלת שעות חודשית", section="hours",
@@ -2136,7 +2146,7 @@ ACTIONS = {
             ("entries", "str", True, 'פורמט "שם HH:MM-HH:MM; שם HH:MM-HH:MM" — מחרוזת ריקה מנקה את הקטגוריה לגמרי'),
         ],
         validate=_schedule_day_entry_set_validate, preview=_schedule_day_entry_set_preview,
-        apply=_schedule_day_entry_set_apply, needs_rebuild=False, destructive=False,
+        apply=_schedule_day_entry_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "schedule_publish": Action(
         id="schedule_publish", label="טבלת שעות חודשית", section="hours",
@@ -2224,7 +2234,7 @@ ACTIONS = {
             ("color", f'enum({"|".join(complaint_colors.COLORS)})', True, "הצבע לצביעה"),
         ],
         validate=_complaint_color_rows_validate, preview=_complaint_color_rows_preview, apply=_complaint_color_rows_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "complaint_color_rule": Action(
         id="complaint_color_rule", label="פניות ציבור", section="complaints",
@@ -2252,7 +2262,7 @@ ACTIONS = {
              "אם לא נאמר בבירור — לשאול, לא לנחש."),
         ],
         validate=_complaint_color_rule_validate, preview=_complaint_color_rule_preview, apply=_complaint_color_rule_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "complaint_color_clear": Action(
         id="complaint_color_clear", label="פניות ציבור", section="complaints",
@@ -2265,7 +2275,7 @@ ACTIONS = {
             ("rule_label", "str", False, "שם/תיאור הכלל לביטול, כפי שמופיע ברשימת הכללים הפעילים — רק אם target=rule"),
         ],
         validate=_complaint_color_clear_validate, preview=_complaint_color_clear_preview, apply=_complaint_color_clear_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_cell_set": Action(
         id="roster_cell_set", label="משמרות קבלה", section="shifts",
@@ -2278,7 +2288,7 @@ ACTIONS = {
             ("value", "str", True, 'מזהה משמרת (morning/mid/evening וכו׳) אם מתאים, אחרת שעה חופשית ("15:00-20:30") או תיאור ("מזנון")'),
         ],
         validate=_roster_cell_set_validate, preview=_roster_cell_set_preview, apply=_roster_cell_set_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_cell_clear": Action(
         id="roster_cell_clear", label="משמרות קבלה", section="shifts",
@@ -2290,7 +2300,7 @@ ACTIONS = {
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
         ],
         validate=_roster_cell_clear_validate, preview=_roster_cell_clear_preview, apply=_roster_cell_clear_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_swap": Action(
         id="roster_swap", label="משמרות קבלה", section="shifts",
@@ -2303,7 +2313,7 @@ ACTIONS = {
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
         ],
         validate=_roster_swap_validate, preview=_roster_swap_preview, apply=_roster_swap_apply,
-        needs_rebuild=False, destructive=False,
+        needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_worker_note_set": Action(
         id="roster_worker_note_set", label="משמרות קבלה", section="shifts",
@@ -2315,7 +2325,7 @@ ACTIONS = {
             ("notes", "str", True, "הטקסט המלא והמעודכן של ההעדפות הקבועות (מחליף את הקיים, לא מוסיף שורה)"),
         ],
         validate=_roster_worker_note_set_validate, preview=_roster_worker_note_set_preview,
-        apply=_roster_worker_note_set_apply, needs_rebuild=False, destructive=False,
+        apply=_roster_worker_note_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_rule_add": Action(
         id="roster_rule_add", label="משמרות קבלה", section="shifts",
@@ -2328,7 +2338,7 @@ ACTIONS = {
         context=_ctx_roster, context_render=_render_roster_ctx,
         fields=[("text", "str", True, "תוכן הכלל, משפט אחד")],
         validate=_roster_rule_add_validate, preview=_roster_rule_add_preview,
-        apply=_roster_rule_add_apply, needs_rebuild=False, destructive=False,
+        apply=_roster_rule_add_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_rule_set": Action(
         id="roster_rule_set", label="משמרות קבלה", section="shifts",
@@ -2340,7 +2350,7 @@ ACTIONS = {
             ("text", "str", True, "הטקסט המעודכן של הכלל"),
         ],
         validate=_roster_rule_set_validate, preview=_roster_rule_set_preview,
-        apply=_roster_rule_set_apply, needs_rebuild=False, destructive=False,
+        apply=_roster_rule_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_rule_delete": Action(
         id="roster_rule_delete", label="משמרות קבלה", section="shifts",
@@ -2349,7 +2359,7 @@ ACTIONS = {
         context=_ctx_roster_rules, context_render=_render_roster_rules_ctx,
         fields=[("rule_index", "int", True, "האינדקס של הכלל למחיקה, מתוך הרשימה שהוצגה")],
         validate=_roster_rule_delete_validate, preview=_roster_rule_delete_preview,
-        apply=_roster_rule_delete_apply, needs_rebuild=False, destructive=True,
+        apply=_roster_rule_delete_apply, needs_rebuild=False, destructive=True, gated=False,
     ),
 }
 

@@ -15,3 +15,7 @@ complaints_fallback.jsonl
 # Python cache
 __pycache__/
 *.pyc
+
+# graphify — generated knowledge graph + build cache, contains machine-local
+# absolute paths (.graphify_python); rebuild cheaply with `graphify update`
+graphify-out/
