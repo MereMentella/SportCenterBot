@@ -130,7 +130,14 @@ function ItemEditor({ item, onChange, onDelete, deleteDisabled, suggestion, dirt
           placeholder="0"
           className="w-16 rounded-lg border border-border px-2 py-1 text-center font-bold text-ink tabular-nums"
           value={item.price}
-          onChange={(e) => onChange({ ...item, price: e.target.value })}
+          onChange={(e) => {
+            const price = e.target.value
+            // Once a discount exists on this row, it's pegged to the regular
+            // price (10% off, rounded up) — no separate manual sync step.
+            const discounted =
+              item.discounted !== undefined ? String(Math.ceil((Number(price) || 0) * 0.9)) : item.discounted
+            onChange({ ...item, price, discounted })
+          }}
         />
         <span className="text-2xs text-ink-subtle">₪</span>
         {item.discounted !== undefined ? (

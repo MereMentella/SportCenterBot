@@ -6,6 +6,12 @@ import Icon from './ui/Icon'
 import Button from './ui/Button'
 import { Textarea } from './ui/Input'
 
+// The model writes markdown-style **bold** in its replies, but this bubble
+// renders plain text — strip the asterisks rather than showing them raw.
+function stripMarkdownBold(text) {
+  return text.replace(/\*\*(.+?)\*\*/g, '$1')
+}
+
 export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId, onSessionId }) {
   const [history, setHistory] = useState([])
   const [input, setInput] = useState('')
@@ -160,7 +166,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
               className="max-w-[92%] self-start rounded-xl rounded-tr-sm border border-border bg-surface-raised px-3.5 py-2.5 text-sm leading-relaxed shadow-xs"
               style={reduceMotion ? undefined : { animation: 'chip-in 200ms var(--ease-standard)' }}
             >
-              {m.text}
+              {stripMarkdownBold(m.text)}
             </div>
           )
         )}
