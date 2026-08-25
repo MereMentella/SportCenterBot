@@ -28,7 +28,7 @@ below), splits into three cases:
    complaint_color_clear). Staleness is still caught at apply() time by each
    action's own fingerprint/existence check.
 3. A *session-stamped* subset (kb_text, kb_any, complaints) — the three
-   namespaces built via agent_context.shortlist(), where `allowed` really is
+   namespaces built via agent_context._shortlist(), where `allowed` really is
    a restricted subset of a larger corpus. These require the model to have
    actually called the matching read tool (search_kb / search_complaints) in
    this session first — that's the port of the old design's "was this index
@@ -85,9 +85,11 @@ def _action_tool_schema(action):
 
 WRITE_TOOL_SCHEMAS = {a.id: _action_tool_schema(a) for a in agent_actions.ACTIONS.values()}
 
-# action id -> namespace name, or None for context=None actions. Mirrors
-# agent_actions.ACTIONS' own `context=` wiring 1:1 — see that module's
-# registry for the source of truth this was built from.
+# action id -> namespace name, or None for a context-free action. This is
+# the live source of truth for what context each action's validate()/
+# preview() receives — agent_actions.py used to carry a parallel `context=`
+# wiring per action, but agent_tools.context_for_action (below) was always
+# what actually ran; the dead duplicate was removed 2026-08-25 (Phase 0).
 ACTION_NAMESPACE = {
     "notice_create": "notices",
     "notice_update_text": "notices",
@@ -97,7 +99,7 @@ ACTION_NAMESPACE = {
     "kb_price_set": "kb_price",
     "kb_hours_set": "kb_hours",
     "kb_text_set": "kb_text",
-    "kb_text_add": "kb_sections",
+    "kb_item_add": "kb_sections",
     "kb_section_header_set": "kb_sections",
     "kb_section_add": "kb_topics",
     "kb_section_delete": "kb_sections",
@@ -107,10 +109,11 @@ ACTION_NAMESPACE = {
     "schedule_weekly_default_set": "schedule",
     "schedule_day_entry_set": "schedule",
     "schedule_publish": "schedule",
-    "complaint_assign": "complaints",
+    "schedule_toggle_alternation": "schedule",
     "complaint_resolve": "complaints",
-    "complaint_dismiss": "complaints",
-    "complaint_edit_details": "complaints",
+    "complaint_update": "complaints",
+    "complaint_delete": "complaints",
+    "complaint_duplicate": "complaints",
     "complaint_create": None,
     "complaint_color_rows": "complaints_month",
     "complaint_color_rule": None,
@@ -119,6 +122,8 @@ ACTION_NAMESPACE = {
     "roster_cell_clear": "roster",
     "roster_swap": "roster",
     "roster_worker_note_set": "roster",
+    "roster_weekly_note_set": "roster",
+    "roster_week_clear": "roster",
     "roster_rule_add": "roster",
     "roster_generate_week": "roster",
     "roster_rule_set": "roster_rules",
@@ -142,14 +147,14 @@ if _UNMAPPED_ACTIONS:
         "(or an explicit None for a context-free action)."
     )
 
-# Namespaces built via agent_context.shortlist() — the only ones where
+# Namespaces built via agent_context._shortlist() — the only ones where
 # `allowed` is a real subset, so the only ones that require a prior
 # matching read-tool call in this session rather than a fresh rebuild.
 _SHORTLISTED_NAMESPACES = {"kb_text", "kb_any", "complaints"}
 
 _SHORTLISTED_HINT = {
-    "kb_text": 'יש לחפש קודם עם search_kb (kind="text" או "any") לפני עריכת פריט טקסט.',
-    "kb_any": 'יש לחפש קודם עם search_kb (kind="any") לפני מחיקת פריט.',
+    "kb_text": "יש לחפש קודם עם search_kb (הפריט חייב להיות מסוג טקסט) לפני עריכת פריט טקסט.",
+    "kb_any": "יש לחפש קודם עם search_kb לפני מחיקת פריט.",
     "complaints": "יש לחפש קודם עם search_complaints לפני פעולה על פנייה.",
 }
 
@@ -304,11 +309,22 @@ def _render_system_status():
     return "מצב נוכחי (עובדתי, נכון לרגע זה):\n" + ("\n".join(lines) if lines else "(לא זמין מידע נוסף כרגע)")
 
 
-def _render_roster_snapshot():
-    """Workers/rules/shift-slot reference plus the current+next week grids —
-    what get_roster() hands the model to actually consult about shifts,
-    ported from agent.py's prior _render_roster_advice_context /
-    agent_actions._render_roster_ctx."""
+def _render_roster_snapshot(date_iso=None):
+    """Workers/rules/shift-slot reference, coverage requirements, and one or
+    two weeks' grids (the week containing `date_iso`, or this+next week if
+    omitted) — what get_roster() hands the model to actually consult about
+    shifts, ported from agent.py's prior _render_roster_advice_context /
+    agent_actions._render_roster_ctx.
+
+    2026-08-25 (Phase 5): the worker list used to require BOTH active=True
+    AND a non-empty general_notes to appear at all — an active worker with
+    no standing notes (and no shifts yet that week, since render_week_text
+    also omits empty rows) was invisible everywhere, even though
+    roster_cell_set needs their exact name to target them. Now every active
+    worker is listed; coverage requirements, this week's per-worker notes,
+    and any stored unfilled/conflict findings from the last
+    roster_generate_week run are surfaced too — the agent used to be able
+    to WRITE all of this without ever being able to read it back."""
     roster = roster_render.load_roster()
     if roster is None:
         return "אין טבלת משמרות טעונה."
@@ -317,38 +333,113 @@ def _render_roster_snapshot():
     if rules:
         lines.append("הנחיות כלליות:")
         lines.extend(f"- {r}" for r in rules)
+
+    lines.append("עובדי קבלה פעילים:")
     for w in roster["workers"]:
-        if w.get("active", True) and w.get("general_notes"):
-            lines.append(f"- {w['name']}: {w['general_notes']}")
+        if not w.get("active", True):
+            continue
+        suffix = f' (הערות קבועות: {w["general_notes"]})' if w.get("general_notes") else ""
+        lines.append(f'- {w["name"]}{suffix}')
+
+    slots_map = roster_render.slots_by_id(roster)
+    workers_map = roster_render.workers_by_id(roster)
     lines.append("משמרות אפשריות: " + ", ".join(f'{s["label"]} ({s["time"]})' for s in roster["shift_slots"]))
     lines.append(
         "מזהי משמרת לפרמטר value בקריאות לכלים בלבד — אסור להזכיר אותם בשיחה עם הצוות, "
         "רק את השם בעברית: " + ", ".join(f'{s["label"]}={s["id"]}' for s in roster["shift_slots"])
     )
-    today = datetime.date.today()
-    this_sunday = roster_render.sunday_of(today).isoformat()
-    next_sunday = roster_render.sunday_of(today + datetime.timedelta(days=7)).isoformat()
-    lines.append(roster_render.render_week_text(roster, this_sunday))
-    lines.append(roster_render.render_week_text(roster, next_sunday))
+
+    coverage = roster.get("coverage") or {}
+    if coverage:
+        lines.append("דרישות כיסוי (מספר עובדים נדרש, לפי יום ומשמרת):")
+        for wd_str, reqs in sorted(coverage.items(), key=lambda kv: int(kv[0])):
+            wd_name = roster_render.HEBREW_WEEKDAYS.get(int(wd_str), wd_str)
+            parts = ", ".join(f'{slots_map.get(r["slot"], {}).get("label", r["slot"])}: {r["count"]}' for r in reqs)
+            lines.append(f'  {wd_name}: {parts}')
+
+    if date_iso:
+        sundays = [roster_render.sunday_of(datetime.date.fromisoformat(date_iso)).isoformat()]
+    else:
+        today = datetime.date.today()
+        sundays = [
+            roster_render.sunday_of(today).isoformat(),
+            roster_render.sunday_of(today + datetime.timedelta(days=7)).isoformat(),
+        ]
+    for sunday_iso in sundays:
+        week = roster_render.get_week(roster, sunday_iso)
+        lines.append(roster_render.render_week_text(roster, sunday_iso))
+        notes = {wid: n for wid, n in (week.get("weekly_notes") or {}).items() if n}
+        if notes:
+            lines.append(f'  הערות לשבוע זה ({sunday_iso}):')
+            for wid, note in notes.items():
+                lines.append(f'    {workers_map.get(wid, {}).get("name", wid)}: {note}')
+        for u in week.get("unfilled") or []:
+            slot_label = slots_map.get(u["slot"], {}).get("label", u["slot"])
+            lines.append(f'  לא מכוסה ({sunday_iso}): {u["weekday"]} {slot_label} — נדרשו {u["required"]}, שובצו {u["filled"]}.')
+        for c in week.get("conflicts") or []:
+            worker_name = workers_map.get(c["worker_id"], {}).get("name", c["worker_id"])
+            slot_label = slots_map.get(c["slot"], {}).get("label", c["slot"])
+            lines.append(f'  התנגשות זמינות ({sunday_iso}): {worker_name} ב-{c["date"]} ({slot_label}).')
     return "\n".join(lines)
 
 
 def _run_search_kb(args, session):
+    """Always ranks the FULL corpus — `kind` boosts a matching item's score,
+    it never filters the corpus before ranking runs. That used to be the
+    other way around (kind=price/hours discarded `query` and dumped only
+    structured items of that type), which is exactly what hid a free-text
+    price (tennis, an annual subscription) from "what's the price of X" —
+    an item's TYPE no longer decides whether a real text match can surface
+    it. For honest, complete enumeration ("what prices exist") use
+    list_kb_items instead — ranking a corpus is a different operation from
+    listing it, and this tool now only does the former."""
     query = (args.get("query") or "").strip()
     kind = args.get("kind") or "any"
-    if kind == "price":
-        entries = agent_context.kb_items(kind="price")
-        return {"text": agent_context.render_kb_lines(entries)}
-    if kind == "hours":
-        entries = agent_context.kb_items(kind="hours")
-        return {"text": agent_context.render_kb_lines(entries)}
-    kb_kind = None if kind == "any" else "text"
-    namespace = "kb_any" if kind == "any" else "kb_text"
-    entries, allowed = agent_context.shortlist(
-        agent_context.kb_items(kind=kb_kind), query, text_of=agent_context.kb_item_text, k=20
+    boost_kind = kind if kind in ("price", "hours", "text") else None
+    boost = (lambda e, k=boost_kind: e["kind"] == k) if boost_kind else None
+    entries, actionable, matched = agent_context._shortlist(
+        agent_context.kb_items(kind=None), query, k=agent_context.KB_SEARCH_K, boost=boost,
     )
-    _merge_shown(session, namespace, entries, allowed)
-    return {"text": agent_context.render_kb_lines(entries)}
+    # kb_text_set may only ever target a genuinely text-kind item (its
+    # apply() writes item["text"] unconditionally) — narrow what's merged
+    # into "kb_text" to that subset of what was actually shown, even though
+    # the search itself now always ranks the whole corpus so a text item
+    # can surface regardless of which `kind` was asked for.
+    text_entries = [e for e in entries if e["kind"] == "text"]
+    text_actionable = actionable & {e["index"] for e in text_entries}
+    _merge_shown(session, "kb_any", entries, actionable)
+    _merge_shown(session, "kb_text", text_entries, text_actionable)
+    prefix = ""
+    if query and matched == 0:
+        prefix = (
+            "לא נמצאה התאמה מדויקת לחיפוש — מוצגים פריטים כלליים בלבד, "
+            "לא ניתן לפעול עליהם ישירות בלי חיפוש שמניב התאמה.\n\n"
+        )
+    return {"text": prefix + agent_context.render_kb_lines(entries)}
+
+
+def _run_list_kb_items(args, session):
+    """Honest, complete enumeration of one structured kind — the counterpart
+    to search_kb's ranked lookup. Also surfaces items of OTHER types whose
+    rendered text matches a currency/time-range marker (deterministic regex
+    over kb_render.render_item's own output, not a prompt guess), so a
+    free-text price/hours entry is never silently missing from "what
+    prices/hours exist" — the fix, in code instead of prompt text, for a
+    bug that recurred three times."""
+    kind = args.get("kind")
+    if kind not in ("price", "hours"):
+        return {"text": 'kind חייב להיות "price" או "hours".'}
+    typed, other = agent_context.kb_items_with_hints(kind)
+    parts = [agent_context.render_kb_lines(typed)]
+    if other:
+        label = (
+            'פריטים נוספים שיש בהם סכום בש"ח בטקסט חופשי (לא פריט מחיר מובנה) — ראוי לבדוק אם רלוונטי:'
+            if kind == "price" else
+            "פריטים נוספים שיש בהם טווח שעות בטקסט חופשי (לא פריט שעות מובנה) — ראוי לבדוק אם רלוונטי:"
+        )
+        parts.append(label)
+        parts.append(agent_context.render_kb_lines(other))
+    return {"text": "\n\n".join(parts)}
 
 
 def _run_list_notices(args, session):
@@ -364,23 +455,77 @@ def _run_list_kb_topics(args, session):
 
 
 def _run_search_complaints(args, session):
+    """month/status/assigned_to/topic are EXACT structural filters, applied
+    in agent_context.complaints() before any ranking — the fix for "delete
+    last month's complaints assigned to Baruch," which needs a complete,
+    addressable result set, not a ranked top-k guess (and used to be
+    unanswerable at all: the old ranking-only search scored on customer
+    name + details alone, and never let a caller narrow by month or by the
+    assignment field in the first place). Closed complaints are stamped
+    into session["shown"] the same as open ones now — every complaint
+    mutator stays gated, so a human still approves before anything real
+    happens; this only lets the model find a closed row to begin with."""
     query = (args.get("query") or "").strip()
     include_closed = bool(args.get("include_closed"))
-    entries, allowed = agent_context.shortlist(
-        agent_context.complaints(open_only=not include_closed), query,
-        text_of=lambda c: f'{c["name"]} {c["details"]}', k=15,
+    month = (args.get("month") or "").strip() or None
+    status = (args.get("status") or "").strip() or None
+    assigned_to = (args.get("assigned_to") or "").strip() or None
+    topic = (args.get("topic") or "").strip() or None
+    has_exact_filter = bool(month or status or assigned_to or topic)
+
+    pool = agent_context.complaints(
+        open_only=not include_closed and not has_exact_filter,
+        month=month, status=status, assigned_to=assigned_to, topic=topic,
     )
-    if not include_closed:
-        _merge_shown(session, "complaints", entries, allowed)
-    return {"text": agent_context.render_complaint_lines(entries)}
+
+    if has_exact_filter and not query:
+        # An exact filter with no fuzzy query IS the complete result set —
+        # every row it returns is actionable, not just whichever rows
+        # happened to rank into the top-k of an unrelated list (see
+        # agent_context._shortlist's actionable/padding split).
+        entries = pool[: agent_context.COMPLAINTS_SEARCH_K]
+        actionable = {e["index"] for e in entries}
+        matched = len(pool)
+    else:
+        entries, actionable, matched = agent_context._shortlist(pool, query, k=agent_context.COMPLAINTS_SEARCH_K)
+
+    _merge_shown(session, "complaints", entries, actionable)
+
+    prefix = ""
+    if has_exact_filter and matched > agent_context.COMPLAINTS_SEARCH_K:
+        prefix = (
+            f"נמצאו {matched} פניות תואמות, מוצגות {agent_context.COMPLAINTS_SEARCH_K} הראשונות — "
+            "יש לצמצם לפי חודש/סטטוס נוסף כדי לפעול על כל התוצאות.\n\n"
+        )
+    elif query and matched == 0 and not has_exact_filter:
+        prefix = (
+            "לא נמצאה התאמה מדויקת לחיפוש — מוצגות הפניות האחרונות בלבד, "
+            "לא ניתן לפעול עליהן ישירות בלי חיפוש שמניב התאמה.\n\n"
+        )
+    return {"text": prefix + agent_context.render_complaint_lines(entries)}
+
+
+def _run_list_complaint_months(args, session):
+    months = sheets_write.list_months()
+    if not months:
+        return {"text": "(אין חודשים זמינים)"}
+    return {"text": "\n".join(
+        f'{m["key"]} | {m["hebrew_month"]} {m["year"]}' + (" — החודש הנוכחי" if m["is_current"] else "")
+        for m in months
+    )}
 
 
 def _run_list_complaint_colors(args, session):
     entries = _complaints_month_entries()
     rows_block = agent_context.render_complaint_lines(entries)
     rules = complaint_colors.load()["rules"]
+    # No rule id shown — complaint_color_clear(target="rule") resolves a
+    # rule by its Hebrew label (fuzzy match), never by id, so the id was
+    # never actually needed here; showing it was a pure leak of an internal
+    # uuid. Color mapped through the same Hebrew labels the color-rule
+    # preview uses, instead of the raw English color code.
     rules_block = (
-        "\n".join(f'{r["id"]} | "{r["label"]}" — צבע {r["color"]}' for r in rules)
+        "\n".join(f'"{r["label"]}" — צבע {agent_actions._COLOR_LABELS.get(r["color"], r["color"])}' for r in rules)
         if rules else "(אין כללי צביעה פעילים)"
     )
     return {"text": f"פניות החודש הנוכחי (לצביעה):\n{rows_block}\n\nכללי צביעה פעילים:\n{rules_block}"}
@@ -391,7 +536,7 @@ def _run_get_schedule(args, session):
 
 
 def _run_get_roster(args, session):
-    return {"text": _render_roster_snapshot()}
+    return {"text": _render_roster_snapshot(args.get("date"))}
 
 
 def _run_list_roster_rules(args, session):
@@ -413,14 +558,25 @@ def _run_how_it_works(args, session):
 READ_TOOL_SCHEMAS = {
     "search_kb": {
         "name": "search_kb",
-        "description": "חיפוש במאגר הידע (מחירים, שעות, מדיניות). kind=price/hours מחזיר את כל רשימת הפריטים המובְנים מאותו סוג בלבד (query מתעלם) — לא כל מחיר במאגר הידע נשמר כפריט מחיר נפרד, חלקם (למשל מנוי שנתי במסגרת סעיף משולב) כתובים כטקסט חופשי בתוך סעיף. אם kind=price/hours לא הניב תשובה לשאלה — יש לנסות גם kind=text או any עם מונחי החיפוש הרלוונטיים לפני שאומרים שהמידע לא קיים במאגר.",
+        "description": "חיפוש מדורג במאגר הידע (מחירים, שעות, מדיניות) — מחפש בכל הפריטים תמיד, כולל טקסט חופשי, לא רק פריטים מובְנים מסוג kind; kind רק מעדיף (לא מסנן) פריטים מאותו סוג. לשאלה על פריט/נושא ספציפי. לשאלת \"אילו מחירים/שעות קיימים\" (רשימה מלאה, לא חיפוש ממוקד) — יש להשתמש ב-list_kb_items במקום, שנותן רשימה שלמה ומדויקת כולל התאמות בטקסט חופשי.",
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "מונח חיפוש בעברית (לא נדרש עבור kind=price/hours)"},
-                "kind": {"type": "string", "enum": ["price", "hours", "text", "any"], "description": "סוג הפריטים לחיפוש; ברירת מחדל any"},
+                "query": {"type": "string", "description": "מונח חיפוש בעברית"},
+                "kind": {"type": "string", "enum": ["price", "hours", "text", "any"], "description": "סוג הפריטים להעדיף בדירוג (לא לסנן); ברירת מחדל any"},
             },
             "required": ["query"],
+        },
+    },
+    "list_kb_items": {
+        "name": "list_kb_items",
+        "description": "רשימה מלאה וכנה של כל פריטי המחיר או השעות במאגר הידע, כולל פריטים מסוג אחר (בד\"כ טקסט חופשי) שמוזכר בהם סכום/טווח שעות — לשימוש בשאלת \"אילו מחירים/שעות קיימים בכלל\", לא לחיפוש ממוקד (לזה יש search_kb).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["price", "hours"], "description": "הסוג לרשימה מלאה"},
+            },
+            "required": ["kind"],
         },
     },
     "list_notices": {
@@ -437,12 +593,16 @@ READ_TOOL_SCHEMAS = {
     },
     "search_complaints": {
         "name": "search_complaints",
-        "description": "חיפוש בפניות ציבור. include_closed=true מציג גם פניות שטופלו, אך לא ניתן לפעול (assign/resolve/dismiss/edit) על פנייה שנמצאה כך — לצורך זה יש לחפש שוב בלי include_closed.",
+        "description": "חיפוש בפניות ציבור — סורק את כל השדות (כולל למי הועברה לטיפול, מי טיפל, ואופן הטיפול, לא רק שם/תוכן). month/status/assigned_to/topic הם סינון מדויק, לא דירוג — שילוב שלהם בלי query מחזיר את כל הפניות התואמות במדויק (עד 60), כולן ניתנות לפעולה, לא רק ניחוש מתוך רשימה מדורגת. status אחד מ-open/assigned/handled/dismissed. month בפורמט YYYY-MM.",
         "parameters": {
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "מונח חיפוש (שם לקוח, טלפון, נושא, תוכן)"},
-                "include_closed": {"type": "boolean", "description": "האם לכלול גם פניות שטופלו (ברירת מחדל: לא)"},
+                "query": {"type": "string", "description": "מונח חיפוש חופשי (שם לקוח, טלפון, נושא, תוכן, גם הועבר לטיפול/טופל ע\"י/אופן טיפול) — אפשר להשאיר ריק כשמסננים לפי month/status/assigned_to/topic בלבד"},
+                "include_closed": {"type": "boolean", "description": "האם לכלול גם פניות טופלו/נדחו בחיפוש חופשי (ברירת מחדל: לא) — לא נדרש כש-status מצוין במפורש"},
+                "month": {"type": "string", "description": "סינון מדויק לחודש ספציפי, פורמט YYYY-MM"},
+                "status": {"type": "string", "enum": ["open", "assigned", "handled", "dismissed"], "description": "סינון מדויק לפי סטטוס"},
+                "assigned_to": {"type": "string", "description": "סינון מדויק לפי מי שהפנייה הועברה לטיפולו (התאמה חלקית)"},
+                "topic": {"type": "string", "enum": ["חד\"כ", "בריכה", "אחר"], "description": "סינון מדויק לפי תחום"},
             },
             "required": ["query"],
         },
@@ -451,13 +611,24 @@ READ_TOOL_SCHEMAS = {
         "name": "list_complaint_colors", "description": "פניות החודש הנוכחי עם האינדקס שלהן, וכללי הצביעה הפעילים — לפני צביעה ידנית או ביטול כלל.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
+    "list_complaint_months": {
+        "name": "list_complaint_months", "description": "רשימת החודשים הזמינים בגיליון הפניות (מפתח YYYY-MM וחודש בעברית) — לצורך הפרמטר month ב-search_complaints.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
     "get_schedule": {
         "name": "get_schedule", "description": "לוח הזמנים (בריכה/חדר כושר) לחודש הנוכחי והבא — ברירות מחדל שבועיות וחריגות.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
     "get_roster": {
-        "name": "get_roster", "description": "טבלת משמרות הקבלה — עובדים, הנחיות כלליות, ושיבוץ השבוע הנוכחי והבא. השתמש/י בזה כדי לייעץ או לענות על שאלות שיבוץ, לא רק לפני שינוי.",
-        "parameters": {"type": "object", "properties": {}, "required": []},
+        "name": "get_roster",
+        "description": "טבלת משמרות הקבלה — עובדים פעילים, הנחיות כלליות, דרישות כיסוי, ושיבוץ השבוע (הנוכחי והבא כברירת מחדל, או שבוע ספציפי דרך date). השתמש/י בזה כדי לייעץ או לענות על שאלות שיבוץ, לא רק לפני שינוי.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "תאריך כלשהו בשבוע המבוקש, פורמט YYYY-MM-DD — ברירת מחדל: השבוע הנוכחי והבא"},
+            },
+            "required": [],
+        },
     },
     "list_roster_rules": {
         "name": "list_roster_rules", "description": "רשימת הכללים הכלליים לשיבוץ עם האינדקס שלהם — לפני עריכה/מחיקה של כלל.",
@@ -475,11 +646,13 @@ READ_TOOL_SCHEMAS = {
 
 READ_TOOL_RUNNERS = {
     "search_kb": _run_search_kb,
+    "list_kb_items": _run_list_kb_items,
     "list_notices": _run_list_notices,
     "list_kb_sections": _run_list_kb_sections,
     "list_kb_topics": _run_list_kb_topics,
     "search_complaints": _run_search_complaints,
     "list_complaint_colors": _run_list_complaint_colors,
+    "list_complaint_months": _run_list_complaint_months,
     "get_schedule": _run_get_schedule,
     "get_roster": _run_get_roster,
     "list_roster_rules": _run_list_roster_rules,

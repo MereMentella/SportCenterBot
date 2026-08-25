@@ -86,11 +86,16 @@ def reactivating_clears_stale_expiry(notice, new_active, today=None):
     return bool(expires_on and expires_on < today)
 
 
-def new_notice(text, priority="normal", active=True, expires_on=None):
+def new_notice(text, active=True, expires_on=None):
+    # priority (deleted 2026-08-25) never affected render_special_instructions
+    # above — only n["text"] is ever written to the bot-facing file — so
+    # this was purely cosmetic: the UI hardcoded 'high' on every create and
+    # never let staff change it, and the field is confirmed unused before
+    # removal, not guessed. Older notices in data/notices.json may still
+    # carry a stale "priority" key from before this — harmless, ignored.
     return {
         "id": uuid.uuid4().hex[:8],
         "text": text,
-        "priority": priority,
         "active": active,
         "expires_on": expires_on,
         "created_at": time.strftime("%Y-%m-%d %H:%M"),

@@ -30,6 +30,7 @@ import time
 import uuid
 
 import agent_actions
+import agent_sanitize
 import agent_tools
 import bot_core
 import llm_providers
@@ -54,7 +55,6 @@ _SYSTEM_PROMPT = """את/ה סוכן AI לצוות הקבלה וההנהלה ב�
 - אם בקשה לא ברורה מספיק כדי לפעול בביטחון (למשל חסר ערך קונקרטי, או יש כמה התאמות אפשריות) — תשאל/י שאלה אחת ממוקדת בעברית, אל תמציא/י ערך ואל תבחר/י ניחוש. שימי לב במיוחד למקרה הנפוץ שבו כמה פריטים שונים במאגר הידע חולקים תווית דומה/זהה (למשל "כרטיסיית 10 כניסות" שקיימת גם בבריכה וגם בחדר כושר, במחירים שונים) — פנייה שמזכירה רק את השם הכללי בלי הקשר מבדיל (איזה מתקן, איזה סעיף) היא בדיוק המקרה הזה, גם אם רק פריט אחד "מרגיש" הכי סביר; אל תבחרי/י אחד מהם לפי ניחוש, תשאלי/י איזה.
 - כשיש לך כלי שמבצע בדיוק את מה שהתבקש — הפעל/י אותו ישר ודווח/י מה יצא. אל תציע/י לצוות לבחור בין "אוטומטי" לבין "ידני", ואל תשאל/י "איך תרצה/י להתקדם?" כשהתשובה ברורה: מבחינת מי שמדבר/ת איתך יש עוזר/ת אחד/ת — את/ה — והכלים הם עניין פנימי שלך, לא החלטה שהצוות צריך לאשר מראש. שאלת הבהרה (לפי העיקרון הקודם) נשארת מותרת ונדרשת כשחסר מידע קונקרטי שאי אפשר להסיק — לא כשההיסוס הוא רק "באיזה כלי להשתמש".
 - לשיבוץ משמרות לשבוע שלם יש כלי ייעודי (roster_generate_week) שממלא את כל המשמרות הפתוחות בבת אחת לפי דרישות הכיסוי והאילוצים — הוא משתמש באותו סולבר דטרמיניסטי שכפתור השיבוץ האוטומטי בלוח המשמרות מפעיל. השתמש/י בו לכל בקשה מסוג "תשבץ/תמלא/תסדר את השבוע" — לא בשיבוץ תא-אחר-תא עם roster_cell_set, שאיטי ומועד לפספוס משמרות. קרא/י קודם את המצב הקיים (get_roster) ותפעל/י לפי מה שאת/ה רואה: אם השבוע ריק — הפעל/י את הכלי ישר ודווח/י כמה משמרות מולאו ואם נשארו לא מכוסות; אם השבוע מלא חלקית — הפעל/י את הכלי (הוא משמר את מה שכבר משובץ וממלא רק את החוסרים) ודווח/י מה נוסף; אם השבוע כבר מלא לגמרי — אל תפעיל/י את הכלי סתם, תגיד/י שהשבוע כבר משובץ במלואו ותשאל/י מה צריך לשנות (מי לא יכול, איזו משמרת בעייתית, או מה חסר).
-- לפני שמנסחים שאלת הבהרה על "אילו קטגוריות/פריטים קיימים" (למשל "על איזה מחיר מדובר?") — אל תסתמכי/י רק על search_kb עם kind=price/hours כדי לדעת אילו קטגוריות בכלל רלוונטיות: יש קטגוריות (למשל מגרשי טניס, שמתומחרים לפי שעות ביום ולא במחיר קבוע) שכל התמחור שלהן כתוב כטקסט חופשי ולא כפריט מחיר מובנה, ולכן kind=price לבדו "לא רואה" אותן כלל. אם השאלה כללית ("המחיר" בלי לציין פריט) — בדקי/בדוק גם עם list_kb_topics/list_kb_sections או kind=any לפני שמפרטים בתשובה אילו תחומים קיימים, אחרת עלולים לפספס תחום שלם (כמו טניס) בלי לשים לב.
 - לעולם אל תחשוף/י בטקסט השיחה עם הצוות מזהים טכניים פנימיים שמיועדים רק לקריאות לכלים — לא אינדקסים מספריים מרשימות פנימיות (למשל "פריט אינדקס 51"), ולא קודי מחרוזת באנגלית כמו slot-ים (morning/mid/evening). אלה מיועדים אך ורק לפרמטרים בקריאה בפועל לכלי; בשיחה עם בן אדם יש לתרגם אותם לעברית טבעית וברורה בלבד (למשל "משמרת בוקר", לא "משמרת בוקר `morning`" ולא "morning").
 - אם מתבקש/ת דבר שאין לך כלי בשבילו, או שהוא מחוץ לתחום המערכת — תגיד/י זאת בפירוש ובקצרה, אל תעמיד/י פנים שביצעת פעולה.
 - חלק מהכלים כותבים שינוי רק אחרי אישור ידני של הצוות (למשל מאגר ידע, הודעות מיוחדות, פרסום טבלת שעות, כתיבה לגיליון הפניות) — כשאת/ה קורא/ת לכלי כזה, תגיד/י בתשובתך שההצעה ממתינה לאישור, לא ש"בוצע". כלים אחרים (טיוטת טבלת שעות, משמרות קבלה, צביעת פניות) נכתבים מיד עם הקריאה — עבורם אפשר לומר שבוצע.
@@ -171,7 +171,7 @@ def list_actions():
     return agent_actions.public_catalog()
 
 
-def _dispatch_tool_call(session, tool_call, proposals, applied):
+def _dispatch_tool_call(session, tool_call, proposals, applied, allow=frozenset()):
     """Runs one tool call and returns the text to feed back as its tool
     result. Read tools and write tools never raise out of here — a read
     tool's own failure or a write tool's validation/staleness error both
@@ -183,7 +183,9 @@ def _dispatch_tool_call(session, tool_call, proposals, applied):
     `applied` collects {"label", "after"} for every direct (non-gated)
     write this call makes — turn() reports it back if the turn gets
     cancelled mid-flight, since a direct write already landed and reset()
-    doesn't undo it."""
+    doesn't undo it. `allow` is agent_sanitize.terms_present_in(the staff
+    message this turn) — a term the human themselves typed isn't a leak to
+    strip back out of the reply."""
     name, args = tool_call["name"], tool_call["args"]
 
     if agent_tools.is_read_tool(name):
@@ -196,7 +198,14 @@ def _dispatch_tool_call(session, tool_call, proposals, applied):
 
     action = agent_actions.ACTIONS.get(name)
     if action is None:
-        return f'אין כלי בשם "{name}" — נסה/י לנסח את הבקשה אחרת.'
+        # The tool name itself must never reach this string — it's an
+        # internal id (e.g. "complaint_dismiss"), not something a human
+        # should see, and this return value is a tool-result message the
+        # model reads and can (and, live, once did) copy straight into its
+        # reply. Logged instead, for whoever's actually debugging a
+        # hallucinated tool call.
+        logger.warning(f"Agent called an unknown tool: {name!r}")
+        return "אין כלי מתאים לבקשה הזו — נסה/י לנסח אותה אחרת."
 
     try:
         ctx = agent_tools.context_for_action(name, session)
@@ -204,6 +213,13 @@ def _dispatch_tool_call(session, tool_call, proposals, applied):
         preview = action.preview(resolved, ctx)
     except agent_actions.AgentValidationError as e:
         return str(e)
+
+    # Sanitized once, here, right after preview() builds it — this cleans
+    # BOTH the staff-facing proposal card (below) and the tool-result text
+    # the model reads back, before either can echo a leaked identifier.
+    preview["before"] = agent_sanitize.sanitize(preview["before"], "proposal_before", allow)
+    preview["after"] = agent_sanitize.sanitize(preview["after"], "proposal_after", allow)
+    preview["warnings"] = agent_sanitize.sanitize_list(preview.get("warnings", []), "proposal_warning", allow)
 
     if preview["before"] == preview["after"]:
         return "לא זוהה שינוי בפועל לעומת המצב הקיים — מה הערך החדש שיש לקבוע? יש לשאול את הצוות אם לא ידוע."
@@ -267,6 +283,11 @@ def turn(staff_message, session_id=None):
     session_id, session = _get_session(session_id)
     gen = session["generation"]
     session["messages"].append({"role": "user", "content": staff_message})
+    # A term the staff member typed themselves this turn isn't a leak to
+    # sanitize back out if the model echoes it ("מה זה morning?" deserves a
+    # direct answer) — computed once, threaded through every sanitize call
+    # below.
+    allow = agent_sanitize.terms_present_in(staff_message)
 
     providers = bot_core.get_providers()
     system_prompt = _SYSTEM_PROMPT.format(
@@ -304,7 +325,13 @@ def turn(staff_message, session_id=None):
             if not still_current():
                 return _cancelled_result(session_id, applied)
             if not resp["tool_calls"]:
-                final_text = resp["text"] or "לא הבנתי את הבקשה — אפשר לנסח אותה אחרת?"
+                final_text = agent_sanitize.sanitize(
+                    resp["text"], "final_reply", allow
+                ) or "לא הבנתי את הבקשה — אפשר לנסח אותה אחרת?"
+                # Sanitized BEFORE landing in history — otherwise a leak in
+                # this reply would still be there for the model to read
+                # (and possibly repeat) on the next turn, even though the
+                # staff member never actually saw the raw form.
                 session["messages"].append({"role": "assistant", "content": final_text, "tool_calls": []})
             else:
                 session["messages"].append({
@@ -320,7 +347,7 @@ def turn(staff_message, session_id=None):
                 if not still_current():
                     cancelled_mid_round = True
                     break
-            result_text = _dispatch_tool_call(session, tc, proposals, applied)
+            result_text = _dispatch_tool_call(session, tc, proposals, applied, allow)
             # Debug aid (2026-08-24): the turn-timing log alone couldn't
             # explain a real report of an unexpected tool result ("no roster
             # table loaded" for a week that does exist) — no visibility into

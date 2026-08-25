@@ -542,14 +542,12 @@ async def put_kb(kb: dict):
 
 class NoticeIn(BaseModel):
     text: str
-    priority: str = "normal"
     active: bool = True
     expires_on: str | None = None  # YYYY-MM-DD, or None = never expires
 
 
 class NoticePatch(BaseModel):
     text: str | None = None
-    priority: str | None = None
     active: bool | None = None
     expires_on: str | None = None
     # exclude_none below means "expires_on omitted" and "expires_on
@@ -577,7 +575,7 @@ async def list_notices():
 @app.post("/api/notices")
 async def create_notice(body: NoticeIn):
     notices = notices_render.load_notices()
-    notice = notices_render.new_notice(body.text, body.priority, body.active, body.expires_on)
+    notice = notices_render.new_notice(body.text, body.active, body.expires_on)
     notices.append(notice)
     notices_render.save_notices(notices)
     _apply_notices()

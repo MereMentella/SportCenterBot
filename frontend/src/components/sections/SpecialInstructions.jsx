@@ -5,8 +5,6 @@ import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, S
 import { Textarea } from '../ui/Input'
 import ConfirmButton from '../ui/ConfirmButton'
 
-const PRIORITY_LABEL = { high: 'עדיפות גבוהה', normal: 'עדיפות רגילה' }
-
 function formatExpiry(iso) {
   const [y, m, d] = iso.split('-')
   return `${d}.${m}.${y}`
@@ -40,7 +38,7 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
               {notice.active ? 'פעיל' : 'לא פעיל'}
             </span>
             <span className="text-2xs text-ink-subtle tabular-nums">
-              {PRIORITY_LABEL[notice.priority] || notice.priority} · עודכן: {notice.created_at}
+              עודכן: {notice.created_at}
             </span>
             {notice.expires_on && (
               <span className="rounded-full bg-border-subtle px-2.5 py-0.5 text-2xs font-bold text-ink-subtle tabular-nums">
@@ -166,7 +164,7 @@ export default function SpecialInstructions() {
   async function handleAdd() {
     if (!draft.trim()) return
     try {
-      await createNotice({ text: draft.trim(), priority: 'high', active: true, expires_on: draftExpiry || null })
+      await createNotice({ text: draft.trim(), active: true, expires_on: draftExpiry || null })
       setDraft('')
       setDraftExpiry('')
       setAdding(false)

@@ -103,15 +103,13 @@ class AgentValidationError(Exception):
 
 
 class Action:
-    def __init__(self, id, label, section, description, examples, context, context_render,
+    def __init__(self, id, label, section, description, examples,
                  fields, validate, preview, apply, needs_rebuild=False, destructive=False, gated=True):
         self.id = id
         self.label = label
         self.section = section
         self.description = description
         self.examples = examples
-        self._context = context
-        self._context_render = context_render
         self.fields = fields
         self._validate = validate
         self._preview = preview
@@ -128,12 +126,6 @@ class Action:
         # destructive=True always wins regardless of this flag — see
         # agent.py's dispatch, which gates on `gated or destructive`.
         self.gated = gated
-
-    def build_context(self, staff_message):
-        return self._context(staff_message) if self._context else None
-
-    def render_context(self, ctx):
-        return self._context_render(ctx) if self._context_render else ""
 
     def validate(self, params, ctx):
         return self._validate(params, ctx)
@@ -218,9 +210,6 @@ def _names_match(given, actual):
 
 def _notice_create_validate(params, ctx):
     text = _require_str(params, "text", "לא צוין תוכן להודעה.")
-    priority = params.get("priority")
-    if priority not in ("high", "normal"):
-        priority = "normal"
     expires_on = params.get("expires_on")
     if expires_on not in (None, ""):
         expires_on = _validate_iso_date(expires_on, "תאריך תפוגה לא תקין (פורמט YYYY-MM-DD).")
@@ -228,7 +217,7 @@ def _notice_create_validate(params, ctx):
             raise AgentValidationError("תאריך התפוגה כבר עבר — יש לציין תאריך עתידי.")
     else:
         expires_on = None
-    return {"text": text, "priority": priority, "expires_on": expires_on}
+    return {"text": text, "expires_on": expires_on}
 
 
 def _notice_create_preview(resolved, ctx):
@@ -248,7 +237,7 @@ def _notice_create_preview(resolved, ctx):
 
 def _notice_create_apply(resolved):
     notices = notices_render.load_notices()
-    notice = notices_render.new_notice(resolved["text"], resolved["priority"], True, resolved["expires_on"])
+    notice = notices_render.new_notice(resolved["text"], True, resolved["expires_on"])
     notices.append(notice)
     notices_render.save_notices(notices)
     notices_render.render_special_instructions()
@@ -419,38 +408,40 @@ def _kb_price_set_validate(params, ctx):
     price = str(params.get("price", "")).strip()
     if not price.isdigit():
         raise AgentValidationError("המחיר חייב להיות מספר.")
-    discounted = params.get("discounted")
-    if discounted is not None:
-        discounted = str(discounted).strip()
+    label = params.get("label")
+    label = str(label).strip() if label else item["label"]
+    # "discounted" not in params at all -> leave alone / auto-re-peg (the
+    # pre-existing behavior below). "" explicitly -> a real clear, distinct
+    # from that — this is the fix for a real gap: the old code treated
+    # omitted and "" identically (`discounted or None`), so there was no
+    # way to actually remove an existing discount through the agent at all.
+    clear_discount = False
+    if "discounted" in params:
+        raw = params["discounted"]
+        discounted = str(raw).strip() if raw else ""
         if discounted and not discounted.isdigit():
             raise AgentValidationError("מחיר ההנחה חייב להיות מספר.")
-    discounted = discounted or None
-    # No explicit discounted value from the model, but this row already
-    # tracks a discount — re-peg it to the new price rather than leaving a
-    # stale 10%-off-the-old-price number sitting there (the exact bug this
-    # was fixed for on the manual-edit side; the agent path had it too).
-    if discounted is None and item.get("discounted") is not None:
-        discounted = _peg_discount(price)
+        if not discounted:
+            clear_discount = True
+    else:
+        discounted = None
+        # No explicit discounted value from the model, but this row already
+        # tracks a discount — re-peg it to the new price rather than leaving
+        # a stale 10%-off-the-old-price number sitting there (the exact bug
+        # this was fixed for on the manual-edit side; the agent path had it
+        # too).
+        if item.get("discounted") is not None:
+            discounted = _peg_discount(price)
     return {
         "_topic_idx": item["_topic_idx"],
         "_section_idx": item["_section_idx"],
         "_item_idx": item["_item_idx"],
         "fingerprint": item["fingerprint"],
-        "label": item["label"],
+        "label": label,
         "price": price,
         "discounted": discounted,
+        "clear_discount": clear_discount,
     }
-
-
-def _strip_kb_item_markers(rendered):
-    """kb_render.render_item()'s output is formatted for the bot's own
-    knowledge file (a leading '* ' bullet marker, a trailing '.'), not for
-    human-facing prose in a staff-facing proposal card. Stripped identically
-    from both "before" and "after" — an identical transformation applied to
-    both sides can never turn a real change into a false no-op or vice
-    versa, so this is purely cosmetic, not a second source of truth."""
-    s = rendered[2:] if rendered.startswith("* ") else rendered
-    return s[:-1] if s.endswith(".") else s
 
 
 def _kb_price_set_preview(resolved, ctx):
@@ -458,16 +449,16 @@ def _kb_price_set_preview(resolved, ctx):
     item = _find_kb_item(entries, resolved)
     if item is None:
         raise AgentValidationError("הפריט כבר לא קיים.")
-    after_discounted = resolved["discounted"] or item.get("discounted")
+    after_discounted = None if resolved["clear_discount"] else (resolved["discounted"] or item.get("discounted"))
     # Render "after" through the same function as "before" (item["fingerprint"]
     # is kb_render.render_item(item)) rather than hand-building a differently
     # formatted string — otherwise a genuine no-op (same price, same discount)
     # never string-matches "before" and agent.py's before==after guard never
     # catches it, so the model ends up proposing a change that changes nothing.
-    after_item = {"type": "price", "label": item["label"], "price": resolved["price"], "discounted": after_discounted}
+    after_item = {"type": "price", "label": resolved["label"], "price": resolved["price"], "discounted": after_discounted}
     return {
-        "before": _strip_kb_item_markers(item["fingerprint"]),
-        "after": _strip_kb_item_markers(kb_render.render_item(after_item)),
+        "before": kb_render.strip_item_markers(item["fingerprint"]),
+        "after": kb_render.strip_item_markers(kb_render.render_item(after_item)),
         "warnings": [],
         "anchor": _kb_anchor(resolved),
     }
@@ -479,7 +470,10 @@ def _kb_price_set_apply(resolved):
     if kb_render.render_item(item) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
     item["price"] = resolved["price"]
-    if resolved["discounted"]:
+    item["label"] = resolved["label"]
+    if resolved["clear_discount"]:
+        item.pop("discounted", None)
+    elif resolved["discounted"]:
         item["discounted"] = resolved["discounted"]
     kb_render.save_kb(kb)
     kb_render.render_all(kb=kb)
@@ -510,12 +504,14 @@ def _kb_hours_set_validate(params, ctx):
     value = _require_str(params, "value", "לא צוינו שעות.")
     if not _TIME_RANGE_RE.match(value):
         raise AgentValidationError('פורמט השעות לא תקין (למשל 06:00-18:00).')
+    label = params.get("label")
+    label = str(label).strip() if label else item["label"]
     return {
         "_topic_idx": item["_topic_idx"],
         "_section_idx": item["_section_idx"],
         "_item_idx": item["_item_idx"],
         "fingerprint": item["fingerprint"],
-        "label": item["label"],
+        "label": label,
         "value": value,
     }
 
@@ -529,10 +525,10 @@ def _kb_hours_set_preview(resolved, ctx):
     # kb_render.render_item so it's byte-comparable with "before" and a
     # genuine no-op is actually caught, instead of always looking changed
     # because of a formatting mismatch (missing "* " prefix).
-    after_item = {"type": "hours", "label": item["label"], "value": resolved["value"]}
+    after_item = {"type": "hours", "label": resolved["label"], "value": resolved["value"]}
     return {
-        "before": _strip_kb_item_markers(item["fingerprint"]),
-        "after": _strip_kb_item_markers(kb_render.render_item(after_item)),
+        "before": kb_render.strip_item_markers(item["fingerprint"]),
+        "after": kb_render.strip_item_markers(kb_render.render_item(after_item)),
         "warnings": [],
         "anchor": _kb_anchor(resolved),
     }
@@ -544,6 +540,7 @@ def _kb_hours_set_apply(resolved):
     if kb_render.render_item(item) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
     item["value"] = resolved["value"]
+    item["label"] = resolved["label"]
     kb_render.save_kb(kb)
     kb_render.render_all(kb=kb)
     return item
@@ -590,39 +587,84 @@ def _kb_text_set_apply(resolved):
 
 
 # ============================================================
-# kb_text_add
+# kb_item_add
+#
+# 2026-08-25 (Phase 6): renamed from kb_text_add and widened to every real
+# item type (text/hours/price/tiered_price) — the UI can add all four via
+# NEW_ITEM_TYPES; the agent could only ever add a bare text line.
 # ============================================================
 
-def _kb_text_add_validate(params, ctx):
+def _kb_item_add_validate(params, ctx):
     entries, allowed = ctx
     section = _require_index(params, "section_index", entries, allowed, "לא נמצא סעיף מתאים.")
-    text = _require_str(params, "text", "לא צוין תוכן להוספה.")
-    return {"_topic_idx": section["_topic_idx"], "_section_idx": section["_section_idx"], "text": text}
+    kind = params.get("type") or "text"
+    if kind == "text":
+        text = _require_str(params, "text", "לא צוין תוכן להוספה.")
+        item = {"type": "text", "text": text}
+    elif kind == "hours":
+        label = _require_str(params, "label", "לא צוינה תווית לפריט השעות.")
+        value = _require_str(params, "value", "לא צוינו שעות.")
+        if not _TIME_RANGE_RE.match(value):
+            raise AgentValidationError('פורמט השעות לא תקין (למשל 06:00-18:00).')
+        item = {"type": "hours", "label": label, "value": value}
+    elif kind == "price":
+        label = _require_str(params, "label", "לא צוינה תווית לפריט המחיר.")
+        price = str(params.get("price", "")).strip()
+        if not price.isdigit():
+            raise AgentValidationError("המחיר חייב להיות מספר.")
+        item = {"type": "price", "label": label, "price": price}
+        discounted = params.get("discounted")
+        if discounted:
+            discounted = str(discounted).strip()
+            if not discounted.isdigit():
+                raise AgentValidationError("מחיר ההנחה חייב להיות מספר.")
+            item["discounted"] = discounted
+    elif kind == "tiered_price":
+        label = _require_str(params, "label", "לא צוינה תווית לפריט.")
+        try:
+            base = int(params.get("base"))
+            unit_price = int(params.get("unit_price"))
+            min_units = int(params.get("min_units"))
+            max_units = int(params.get("max_units"))
+        except (TypeError, ValueError):
+            raise AgentValidationError("base/unit_price/min_units/max_units חייבים להיות מספרים שלמים.")
+        unit_singular = _require_str(params, "unit_label_singular", "לא צוינה יחידת מידה ליחיד.")
+        unit_plural = _require_str(params, "unit_label_plural", "לא צוינה יחידת מידה לרבים.")
+        item = {
+            "type": "tiered_price", "label": label, "base": base, "unit_price": unit_price,
+            "min_units": min_units, "max_units": max_units,
+            "unit_label_singular": unit_singular, "unit_label_plural": unit_plural,
+        }
+    else:
+        raise AgentValidationError(f'סוג פריט לא מוכר: "{kind}". אפשר: text, hours, price, tiered_price.')
+    return {"_topic_idx": section["_topic_idx"], "_section_idx": section["_section_idx"], "item": item}
 
 
-def _kb_text_add_preview(resolved, ctx):
+def _kb_item_add_preview(resolved, ctx):
     entries, _ = ctx
     section = next(
         (e for e in entries if (e["_topic_idx"], e["_section_idx"]) == (resolved["_topic_idx"], resolved["_section_idx"])),
         None,
     )
     label = f'{section["topic"]} / {" / ".join(section["headers"]) or "כללי"}' if section else "הסעיף"
+    rendered = kb_render.strip_item_markers(kb_render.render_item(resolved["item"]))
+    if isinstance(rendered, list):
+        rendered = " · ".join(rendered)
     return {
         "before": f'(שורה חדשה תתווסף ל{label})',
-        "after": f'* {resolved["text"]}',
+        "after": rendered,
         "warnings": [],
         "anchor": {"kind": "kb_item_new", "topic_idx": resolved["_topic_idx"], "section_idx": resolved["_section_idx"]},
     }
 
 
-def _kb_text_add_apply(resolved):
+def _kb_item_add_apply(resolved):
     kb = kb_render.load_kb()
     section = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]
-    new_item = {"type": "text", "text": resolved["text"]}
-    section["items"].append(new_item)
+    section["items"].append(resolved["item"])
     kb_render.save_kb(kb)
     kb_render.render_all(kb=kb)
-    return new_item
+    return resolved["item"]
 
 
 # ============================================================
@@ -643,20 +685,35 @@ def _kb_section_header_set_validate(params, ctx):
     entries, allowed = ctx
     section = _require_index(params, "section_index", entries, allowed, "לא נמצא סעיף מתאים.")
     header = _require_str(params, "header", "לא צוינה כותרת חדשה.")
+    # header_index omitted (the common case — 26/27 real sections have
+    # exactly one header line): replace wholesale, same as before. Given:
+    # edit only that one line, leaving the section's other header lines
+    # untouched — the fix for a real gap where a genuinely multi-header
+    # section (e.g. בריכה / מחירון...) always collapsed to a single line.
+    header_index = params.get("header_index")
+    if header_index is not None:
+        if not isinstance(header_index, int) or not (0 <= header_index < len(section["headers"])):
+            raise AgentValidationError("אינדקס הכותרת לא תקין.")
     return {
         "_topic_idx": section["_topic_idx"],
         "_section_idx": section["_section_idx"],
         "topic_title": section["topic"],
         "before_headers": section["headers"],
         "header": header,
+        "header_index": header_index,
     }
 
 
 def _kb_section_header_set_preview(resolved, ctx):
     before = " / ".join(resolved["before_headers"]) or "כללי"
+    if resolved["header_index"] is not None:
+        after_headers = list(resolved["before_headers"])
+        after_headers[resolved["header_index"]] = resolved["header"]
+    else:
+        after_headers = [resolved["header"]]
     return {
         "before": f'{resolved["topic_title"]} / {before}',
-        "after": f'{resolved["topic_title"]} / {resolved["header"]}',
+        "after": f'{resolved["topic_title"]} / {" / ".join(after_headers)}',
         "warnings": [],
         "anchor": {"kind": "kb_section", "topic_idx": resolved["_topic_idx"], "section_idx": resolved["_section_idx"]},
     }
@@ -665,7 +722,14 @@ def _kb_section_header_set_preview(resolved, ctx):
 def _kb_section_header_set_apply(resolved):
     kb = kb_render.load_kb()
     section = kb["topics"][resolved["_topic_idx"]]["sections"][resolved["_section_idx"]]
-    section["headers"] = [resolved["header"]]
+    if resolved["header_index"] is not None:
+        if resolved["header_index"] >= len(section["headers"]):
+            raise ValueError("הכותרות השתנו מאז ההצעה — נסח את הבקשה מחדש.")
+        headers = list(section["headers"])
+        headers[resolved["header_index"]] = resolved["header"]
+        section["headers"] = headers
+    else:
+        section["headers"] = [resolved["header"]]
     kb_render.save_kb(kb)
     kb_render.render_all(kb=kb)
     return {"headers": section["headers"]}
@@ -818,7 +882,10 @@ def _ctx_month_by_key(ctx, month_key):
     for month in (ctx.get("current"), ctx.get("next")):
         if month and month["start_date"][:7] == month_key:
             return month
-    return None
+    # "other" (agent_context.schedule_summary's 2026-08-25 addition) covers
+    # any further loaded month beyond current/next — a published future
+    # month or one kept around from the past.
+    return (ctx.get("other") or {}).get(month_key)
 
 
 def _schedule_day_set_validate(params, ctx):
@@ -990,13 +1057,20 @@ def _schedule_day_reset_apply(resolved):
 # ============================================================
 
 def _schedule_weekly_default_set_validate(params, ctx):
-    # Scoped to the current month only — a weekly default is the recurring
-    # pattern, and changing it a month ahead of time (before staff have even
-    # started using that month) is a rarer, more deliberate action than a
-    # specific date/event on next month's table. Do that from the dashboard
-    # directly on the month in question if it's ever needed.
-    if not ctx.get("current"):
-        raise AgentValidationError("אין לוח זמנים טעון לחודש הנוכחי.")
+    # month_key omitted -> current month, same default as before (the
+    # deliberate choice stays: changing a recurring pattern a month ahead
+    # is rarer/more deliberate than a specific date on next month's table).
+    # Given explicitly, targets any loaded month (current/next/other) —
+    # 2026-08-25 (Phase 6), closing that gap without overturning the default.
+    month_key = params.get("month_key")
+    if month_key:
+        month = _ctx_month_by_key(ctx, month_key)
+        if month is None:
+            raise AgentValidationError(f'החודש {month_key} אינו טעון — יש לבדוק עם get_schedule אילו חודשים קיימים.')
+    else:
+        month = ctx.get("current")
+        if month is None:
+            raise AgentValidationError("אין לוח זמנים טעון לחודש הנוכחי.")
     name = params.get("weekday_name")
     if name not in _NAME_TO_WEEKDAY:
         raise AgentValidationError("שם היום לא זוהה. יש לציין יום בעברית (ראשון עד שבת).")
@@ -1013,28 +1087,44 @@ def _schedule_weekly_default_set_validate(params, ctx):
     events = _parse_entries(params.get("events"), "אירועים")
     separate = _parse_entries(params.get("separate"), "רחצה נפרדת")
     announcements = _parse_entries(params.get("announcements"), "הודעות")
-    if pool is None and gym is None and events is None and separate is None and announcements is None:
+    # separate_b (the alternate-week list) is weekly-default-only — an
+    # exception never carries it (schedule_render.WEEKLY_ONLY_KEYS).
+    separate_b = _parse_entries(params.get("separate_b"), "רחצה נפרדת (שבוע ב׳)")
+    if pool is None and gym is None and events is None and separate is None and announcements is None and separate_b is None:
         raise AgentValidationError("לא צוינו שעות או קטגוריות לעדכון.")
     return {
         "weekday": weekday, "weekday_name": name, "pool": pool, "gym": gym,
-        "events": events, "separate": separate, "announcements": announcements,
-        "_month_key": ctx["current"]["start_date"][:7],
+        "events": events, "separate": separate, "announcements": announcements, "separate_b": separate_b,
+        "_month_key": month["start_date"][:7],
     }
 
 
 def _schedule_weekly_default_set_preview(resolved, ctx):
-    default = ctx["current"]["weekly_defaults"].get(str(resolved["weekday"]), {})
+    month = _ctx_month_by_key(ctx, resolved["_month_key"]) or ctx.get("current") or {}
+    default = month.get("weekly_defaults", {}).get(str(resolved["weekday"]), {})
     after_default = dict(default)
     if resolved["pool"]:
         after_default["pool"] = resolved["pool"]
     if resolved["gym"]:
         after_default["gym"] = resolved["gym"]
-    for key in ("events", "separate", "announcements"):
-        if resolved[key] is not None:
+    for key in ("events", "separate", "announcements", "separate_b"):
+        if resolved.get(key) is not None:
             after_default[key] = resolved[key]
 
     before = _render_day_state({**default, "closed": False, **{f"{k}_explicit": bool(default.get(k)) for k in ("events", "separate", "announcements")}})
     after = _render_day_state({**after_default, "closed": False, **{f"{k}_explicit": bool(after_default.get(k)) for k in ("events", "separate", "announcements")}})
+
+    # separate_b isn't part of the shared _render_day_state renderer (an
+    # exception never has it, so that function has no reason to know about
+    # it) — appended here only, the one caller where it's ever meaningful.
+    if resolved["separate_b"] is not None or default.get("separate_b"):
+        b_before = default.get("separate_b")
+        b_after = after_default.get("separate_b")
+        b_before_text = ", ".join(schedule_render._join_entries(b_before)) if b_before else "אין"
+        b_after_text = ", ".join(schedule_render._join_entries(b_after)) if b_after else "אין"
+        before += f' · רחצה נפרדת (שבוע ב׳): {b_before_text}'
+        after += f' · רחצה נפרדת (שבוע ב׳): {b_after_text}'
+
     return {
         "before": f'{resolved["weekday_name"]}: {before}',
         "after": f'{resolved["weekday_name"]}: {after}',
@@ -1054,8 +1144,8 @@ def _schedule_weekly_default_set_apply(resolved):
         entry["pool"] = resolved["pool"]
     if resolved["gym"]:
         entry["gym"] = resolved["gym"]
-    for field in ("events", "separate", "announcements"):
-        if resolved[field] is not None:
+    for field in ("events", "separate", "announcements", "separate_b"):
+        if resolved.get(field) is not None:
             entry[field] = resolved[field]
     defaults[key] = entry
     schedule_render.save_schedule(schedule)
@@ -1137,17 +1227,23 @@ def _schedule_day_entry_set_apply(resolved):
 # ============================================================
 
 def _schedule_publish_validate(params, ctx):
-    # Scoped to the current calendar month, same reasoning as
-    # schedule_weekly_default_set — "פרסם את הלוח" from a plain-text request
-    # means the month in front of everyone right now. Publishing next month
-    # early is a deliberate act done from its own tab in the dashboard.
+    # month_key omitted -> current calendar month, same default as before
+    # ("פרסם את הלוח" from a plain-text request means the month in front of
+    # everyone right now). Given explicitly, publishes any loaded month —
+    # 2026-08-25 (Phase 6) — the UI already has a publish button per month
+    # tab; this closes the matching gap on the agent side.
+    month_key = params.get("month_key")
+    if month_key:
+        if _ctx_month_by_key(ctx, month_key) is None:
+            raise AgentValidationError(f'החודש {month_key} אינו טעון — יש לבדוק עם get_schedule אילו חודשים קיימים.')
+        return {"_month_key": month_key}
     if not ctx.get("current"):
         raise AgentValidationError("אין לוח זמנים טעון לפרסום.")
     return {"_month_key": ctx["current"]["start_date"][:7]}
 
 
 def _schedule_publish_preview(resolved, ctx):
-    month = ctx["current"]
+    month = _ctx_month_by_key(ctx, resolved["_month_key"]) or ctx["current"]
     return {
         "before": "הלוח הנוכחי אצל הבוט (לפני הפרסום)",
         "after": f'לוח {month["hebrew_month"]} {month["year"]} יפורסם ויעדכן את הבוט מיידית',
@@ -1165,118 +1261,289 @@ def _schedule_publish_apply(resolved):
 
 
 # ============================================================
-# complaint_assign / complaint_resolve / complaint_dismiss / complaint_edit_details
+# schedule_toggle_alternation
+#
+# 2026-08-25 (Phase 6): mirrors MonthlyHours.jsx's own toggleAlternationWeek
+# button exactly — advance alternation_anchor by 7 days, which flips which
+# week is "A" vs "B" for every week-alternating רחצה נפרדת default (the
+# alternation is computed relative to this anchor mod 2 weeks). Direct
+# write like every other schedule draft action (gated=False) — per Itay:
+# same process as the UI button, no extra ceremony.
 # ============================================================
 
-def _complaint_assign_validate(params, ctx):
-    entries, allowed = ctx
-    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
-    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
-    if not _names_match(given_name, c["name"]):
-        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
-    assigned_to = params.get("assigned_to")
-    assigned_to = str(assigned_to).strip() if assigned_to else "קבלה"
-    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "assigned_to": assigned_to, "_name": c["name"] or "—", "_details": c["details_short"]}
+def _schedule_toggle_alternation_validate(params, ctx):
+    month_key = params.get("month_key")
+    if month_key:
+        month = _ctx_month_by_key(ctx, month_key)
+        if month is None:
+            raise AgentValidationError(f'החודש {month_key} אינו טעון — יש לבדוק עם get_schedule אילו חודשים קיימים.')
+    else:
+        month = ctx.get("current")
+        if month is None:
+            raise AgentValidationError("אין לוח זמנים טעון לחודש הנוכחי.")
+    anchor = month.get("alternation_anchor")
+    if not anchor:
+        raise AgentValidationError("אין חילופי שבועות מוגדרים לחודש הזה — אין מה להחליף.")
+    new_anchor = (datetime.date.fromisoformat(anchor) + datetime.timedelta(days=7)).isoformat()
+    return {"_month_key": month["start_date"][:7], "before_anchor": anchor, "after_anchor": new_anchor}
 
 
-def _complaint_assign_preview(resolved, ctx):
+def _schedule_toggle_alternation_preview(resolved, ctx):
     return {
-        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
-        "after": f'{resolved["_name"]}: {resolved["_details"]} — הועבר לטיפול {resolved["assigned_to"]}',
-        "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
+        "before": f'עוגן שבוע א׳: {resolved["before_anchor"]}',
+        "after": f'עוגן שבוע א׳: {resolved["after_anchor"]} (השבועות המתחלפים ברחצה נפרדת הופכים)',
+        "warnings": ["הלוח נשמר כטיוטה — יש לפרסם כדי שהבוט יתעדכן"],
+        "anchor": {"kind": "schedule_alternation"},
     }
 
 
-def _complaint_assign_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
-    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
-        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], assigned_to=resolved["assigned_to"])
-    return {"row": resolved["row"], "assigned_to": resolved["assigned_to"]}
+def _schedule_toggle_alternation_apply(resolved):
+    schedule = schedule_render.load_schedule(month_key=resolved["_month_key"])
+    if schedule is None:
+        raise ValueError("הלוח כבר לא קיים.")
+    schedule["alternation_anchor"] = resolved["after_anchor"]
+    schedule_render.save_schedule(schedule)
+    return {"alternation_anchor": resolved["after_anchor"]}
+
+
+# ============================================================
+# complaint_resolve / complaint_update / complaint_delete
+#
+# 2026-08-25 (Phase 4): complaint_assign/complaint_dismiss/
+# complaint_edit_details were removed — each was one field of, or a
+# default of, complaint_update/complaint_resolve, and folding them in
+# keeps the tool count from ballooning while adding real capability
+# (bulk, every editable column, delete, reopening). complaint_resolve
+# stays distinct because it stamps resolved_date and has real logic beyond
+# a plain field write.
+#
+# All three below share the same bulk shape: `indices` is a CSV
+# ("5" is a legal one-element list — same convention complaint_color_rows
+# already established), and the single-row customer_name identity check
+# only applies (and is only REQUIRED) when exactly one index is given —
+# it can't mean anything for N rows, and bulk must not weaken the
+# single-row guarantee that already existed.
+#
+# The replacement safety property for bulk, since a single name can't
+# verify N rows: EVERY target is re-fingerprinted at apply() time, ALL of
+# them, BEFORE any write happens — batch fingerprint, all-or-nothing. This
+# is strictly stronger than the old name-match guard, not weaker: it
+# asserts byte-identity with what was actually shown and approved, not
+# merely that the model named the customer plausibly.
+# ============================================================
+
+def _resolve_complaint_targets(params, ctx, hint):
+    entries, allowed = ctx
+    idxs = _parse_index_list(params, hint)
+    picked = _pick_by_index(idxs, entries, allowed)
+    if len(picked) == 1:
+        given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+        if not _names_match(given_name, picked[0]["customer_name"]):
+            raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
+    return [
+        {
+            "row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"],
+            "_name": c["customer_name"] or "—", "_details": c["details_short"],
+        }
+        for c in picked
+    ]
+
+
+def _revalidate_targets_or_raise(targets):
+    """The batch-fingerprint check: every target re-fetched and compared
+    BEFORE any write in the batch happens. Must run to completion first —
+    interleaving a check with a write (especially delete, which shifts
+    rows) could invalidate a later target's fingerprint mid-batch and abort
+    partway through a change that's already partly applied."""
+    for t in targets:
+        current = _find_complaint_by_row(t["row"], tab=t["tab"])
+        if current is None or agent_context.fingerprint_complaint(current) != t["fingerprint"]:
+            raise ValueError(f'המידע השתנה מאז ההצעה עבור "{t["_name"]}" — נסח את הבקשה מחדש.')
 
 
 def _complaint_resolve_validate(params, ctx):
-    entries, allowed = ctx
-    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
-    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
-    if not _names_match(given_name, c["name"]):
-        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
+    targets = _resolve_complaint_targets(params, ctx, "לא נמצאה פנייה מתאימה.")
     note = params.get("resolution_note")
     note = str(note).strip() if note else "טופל"
-    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "note": note, "_name": c["name"] or "—", "_details": c["details_short"]}
+    return {"targets": targets, "note": note}
 
 
 def _complaint_resolve_preview(resolved, ctx):
+    targets, note = resolved["targets"], resolved["note"]
+    n = len(targets)
+    if n == 1:
+        t = targets[0]
+        return {
+            "before": f'{t["_name"]}: {t["_details"]}',
+            "after": f'{t["_name"]}: {t["_details"]} — טופל ({note})',
+            "warnings": [],
+            "anchor": {"kind": "complaint", "row": t["row"], "month_tab": t["tab"]},
+        }
+    names = ", ".join(t["_name"] for t in targets[:25])
+    more = f" ועוד {n - 25}" if n > 25 else ""
     return {
-        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
-        "after": f'{resolved["_name"]}: {resolved["_details"]} — טופל ({resolved["note"]})',
-        "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
+        "before": f'{n} פניות: {names}{more}',
+        "after": f'{n} פניות יסומנו כטופלו ({note}): {names}{more}',
+        "warnings": [f"פעולה על {n} פניות בבת אחת"] if n > 5 else [],
+        "anchor": {"kind": "complaint_resolve"},
     }
 
 
 def _complaint_resolve_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
-    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
-        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], resolution=resolved["note"], resolved_date=time.strftime("%d/%m"))
-    return {"row": resolved["row"], "resolution": resolved["note"]}
+    targets = resolved["targets"]
+    _revalidate_targets_or_raise(targets)
+    today = time.strftime("%d/%m")
+    for t in targets:
+        sheets_write.update_complaint(t["row"], tab=t["tab"], resolution=resolved["note"], resolved_date=today)
+    return {"count": len(targets), "resolution": resolved["note"]}
 
 
-def _complaint_dismiss_validate(params, ctx):
-    entries, allowed = ctx
-    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
-    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
-    if not _names_match(given_name, c["name"]):
-        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
-    reason = params.get("reason")
-    reason = str(reason).strip() if reason else "לא פנייה אמיתית — נסגר"
-    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "reason": reason, "_name": c["name"] or "—", "_details": c["details_short"]}
+def _complaint_update_validate(params, ctx):
+    targets = _resolve_complaint_targets(params, ctx, "לא נמצאו פניות מתאימות.")
+    fields = {}
+    for key in sheets_write.EDITABLE_COLUMN_KEYS:
+        # customer_name doubles as the identity-verification param above,
+        # so the NEW value for that one column needs a distinct name.
+        param_key = "new_customer_name" if key == "customer_name" else key
+        if param_key in params:
+            value = params[param_key]
+            fields[key] = str(value).strip() if isinstance(value, str) else value
+    if "topic" in fields and fields["topic"] not in sheets_write.TOPICS:
+        raise AgentValidationError(f'תחום לא מוכר: "{fields["topic"]}". אפשר: {", ".join(sheets_write.TOPICS)}.')
+    if not fields:
+        raise AgentValidationError("לא צוין אף שדה לעדכון.")
+    entries, _ = ctx
+    by_row = {(c["row"], c["tab"]): c for c in entries}
+    for t in targets:
+        old = by_row[(t["row"], t["tab"])]
+        t["_old"] = {k: old.get(k, "") for k in fields}
+    return {"targets": targets, "fields": fields}
 
 
-def _complaint_dismiss_preview(resolved, ctx):
+def _complaint_update_preview(resolved, ctx):
+    targets, fields = resolved["targets"], resolved["fields"]
+    n = len(targets)
+
+    def _label(k):
+        return COMPLAINT_FIELD_LABELS.get(k, k)
+
+    if n == 1:
+        t = targets[0]
+        before = " | ".join(f'{_label(k)}: {t["_old"].get(k) or "—"}' for k in fields)
+        after = " | ".join(f'{_label(k)}: {v or "(ריק)"}' for k, v in fields.items())
+        warnings = ["הפנייה תיפתח מחדש (אופן הטיפול נמחק)"] if fields.get("resolution") == "" else []
+        return {
+            "before": f'{t["_name"]} — {before}',
+            "after": f'{t["_name"]} — {after}',
+            "warnings": warnings,
+            "anchor": {"kind": "complaint", "row": t["row"], "month_tab": t["tab"]},
+        }
+    names = ", ".join(t["_name"] for t in targets[:25])
+    more = f" ועוד {n - 25}" if n > 25 else ""
+    changes = ", ".join(f'{_label(k)}: {v or "(ריק)"}' for k, v in fields.items())
+    warnings = [f"פעולה על {n} פניות בבת אחת"] if n > 5 else []
+    if fields.get("resolution") == "":
+        warnings.append(f"{n} הפניות ייפתחו מחדש (אופן הטיפול יימחק)")
     return {
-        "before": f'{resolved["_name"]}: {resolved["_details"]} — פתוח',
-        "after": f'{resolved["_name"]}: {resolved["_details"]} — נסגר ({resolved["reason"]})',
-        "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
+        "before": f'{n} פניות: {names}{more}',
+        "after": f'עדכון ({changes}) עבור {n} פניות: {names}{more}',
+        "warnings": warnings,
+        "anchor": {"kind": "complaint_update"},
     }
 
 
-def _complaint_dismiss_apply(resolved):
-    current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
-    if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
-        raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], resolution=resolved["reason"], resolved_date=time.strftime("%d/%m"))
-    return {"row": resolved["row"], "resolution": resolved["reason"]}
+def _complaint_update_apply(resolved):
+    targets, fields = resolved["targets"], resolved["fields"]
+    _revalidate_targets_or_raise(targets)
+    for t in targets:
+        sheets_write.update_complaint(t["row"], tab=t["tab"], raw=True, **fields)
+    return {"count": len(targets), "fields": fields}
 
 
-def _complaint_edit_details_validate(params, ctx):
-    entries, allowed = ctx
-    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה.")
-    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
-    if not _names_match(given_name, c["name"]):
-        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
-    details = _require_str(params, "details", "לא צוין תוכן מעודכן לפנייה.")
-    return {"row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "details": details, "_name": c["name"] or "—", "_before_details": c["details_short"]}
+def _complaint_delete_validate(params, ctx):
+    targets = _resolve_complaint_targets(params, ctx, "לא נמצאו פניות למחיקה.")
+    return {"targets": targets}
 
 
-def _complaint_edit_details_preview(resolved, ctx):
+def _complaint_delete_preview(resolved, ctx):
+    targets = resolved["targets"]
+    n = len(targets)
+    # destructive=True — every affected row is enumerated regardless of
+    # length; approving an N-row delete means actually seeing N names, not
+    # just a count.
+    lines = "\n".join(f'- {t["_name"]} ({t["_details"]})' for t in targets)
+    warnings = [f"פעולה בלתי הפיכה על {n} פניות"] if n > 1 else []
     return {
-        "before": f'{resolved["_name"]}: {resolved["_before_details"]}',
-        "after": f'{resolved["_name"]}: {resolved["details"]}',
-        "warnings": [],
-        "anchor": {"kind": "complaint", "row": resolved["row"], "month_tab": resolved["tab"]},
+        "before": f'{n} פני' + ("ה קיימת" if n == 1 else "ות קיימות") + f':\n{lines}',
+        "after": "(הפנייה תימחק לצמיתות)" if n == 1 else f"({n} הפניות יימחקו לצמיתות)",
+        "warnings": warnings,
+        "anchor": {"kind": "complaint", "row": targets[0]["row"], "month_tab": targets[0]["tab"]} if n == 1 else {"kind": "complaint_delete"},
     }
 
 
-def _complaint_edit_details_apply(resolved):
+def _complaint_delete_apply(resolved):
+    targets = resolved["targets"]
+    _revalidate_targets_or_raise(targets)
+    # Descending row order WITHIN EACH TAB — sheets_write.delete_complaint_row
+    # uses deleteDimension, which shifts every row below the deleted one up
+    # by one. Ascending order would target the wrong row from the second
+    # delete onward within the same tab; different tabs don't interact.
+    by_tab = {}
+    for t in targets:
+        by_tab.setdefault(t["tab"], []).append(t["row"])
+    colors = complaint_colors.load()
+    for tab, rows in by_tab.items():
+        for row in sorted(rows, reverse=True):
+            sheets_write.delete_complaint_row(tab, row)
+            complaint_colors.shift_after_delete(colors, tab, row)
+    complaint_colors.save(colors)
+    return {"count": len(targets)}
+
+
+def _complaint_duplicate_validate(params, ctx):
+    entries, allowed = ctx
+    c = _require_index(params, "complaint_index", entries, allowed, "לא נמצאה פנייה מתאימה לשכפול.")
+    given_name = _require_str(params, "customer_name", "לא צוין שם הלקוח לאימות הפנייה.")
+    if not _names_match(given_name, c["customer_name"]):
+        raise AgentValidationError("שם הלקוח שצוין לא תואם את הפנייה שזוהתה — נסח את הבקשה מחדש.")
+    new_date = _validate_iso_date(params.get("new_date"), "תאריך חדש לא תקין (פורמט YYYY-MM-DD).")
+    return {
+        "row": c["row"], "tab": c["tab"], "fingerprint": c["fingerprint"], "new_date": new_date,
+        "_name": c["customer_name"] or "—", "_details": c["details_short"],
+        "_source": {
+            "customer_name": c["customer_name"], "customer_id": c["customer_id"],
+            "customer_phone": c["customer_phone"], "details": c["details"], "topic": c["topic"],
+        },
+    }
+
+
+def _complaint_duplicate_preview(resolved, ctx):
+    src = resolved["_source"]
+    return {
+        "before": f'{resolved["_name"]}: {resolved["_details"]}',
+        "after": f'שכפול ל-{resolved["new_date"]}: {src["customer_name"]} · {src["customer_phone"] or "—"} · {src["topic"]} · {src["details"]} (פתוחה, לא מטופלת)',
+        "warnings": [],
+        "anchor": {"kind": "complaint_new"},
+    }
+
+
+def _complaint_duplicate_apply(resolved):
+    # Same staleness instinct as every complaint mutator — the source row
+    # must still be what was previewed, or the copy could carry stale data.
     current = _find_complaint_by_row(resolved["row"], tab=resolved["tab"])
     if current is None or agent_context.fingerprint_complaint(current) != resolved["fingerprint"]:
         raise ValueError("המידע השתנה מאז ההצעה — נסח את הבקשה מחדש.")
-    sheets_write.update_complaint(resolved["row"], tab=resolved["tab"], details=resolved["details"])
-    return {"row": resolved["row"], "details": resolved["details"]}
+    src = resolved["_source"]
+    target = datetime.date.fromisoformat(resolved["new_date"])
+    # Deliberately doesn't copy assigned_to/handled_by/resolution/
+    # resolved_date — matches DuplicateDialog's own "prior handling state
+    # isn't copied" behavior in the UI (Complaints.jsx): a duplicate always
+    # lands fresh-open, since create_complaint has no such params at all.
+    result = sheets_write.create_complaint(
+        target, customer_name=src["customer_name"], customer_id=src["customer_id"],
+        customer_phone=src["customer_phone"], details=src["details"], topic=src["topic"], logged_by="קבלה",
+    )
+    return {"row": result.get("row"), "new_date": resolved["new_date"]}
 
 
 # ============================================================
@@ -1290,53 +1557,70 @@ def _complaint_edit_details_apply(resolved):
 # ============================================================
 
 def _complaint_create_validate(params, ctx):
+    """2026-08-25: switched from sheets_write.log_complaint (the member-bot
+    auto-logging path — always today, logged_by hardcoded "קבלה", no
+    assigned_to, phone required) to sheets_write.create_complaint — the
+    same function app.py's POST /api/complaints (the staff UI's create AND
+    duplicate dialogs) already calls. This is what makes the agent's create
+    action match what a human can do in the UI: any date, optional phone,
+    settable logged_by/assigned_to at creation time."""
     name = _require_str(params, "customer_name", "לא צוין שם הלקוח.")
-    phone = _require_str(params, "customer_phone", "לא צוין מספר טלפון.")
-    digits = "".join(c for c in phone if c.isdigit())
-    if len(digits) < 9:
-        raise AgentValidationError("מספר הטלפון לא תקין.")
     details = _require_str(params, "details", "לא צוין תוכן הפנייה.")
+    phone = params.get("customer_phone")
+    phone = str(phone).strip() if phone else ""
+    if phone:
+        digits = "".join(c for c in phone if c.isdigit())
+        if len(digits) < 9:
+            raise AgentValidationError("מספר הטלפון לא תקין.")
+        phone = sheets_write._format_phone(phone)
     customer_id = params.get("customer_id")
     customer_id = str(customer_id).strip() if customer_id else ""
     topic = params.get("topic")
     topic = topic if topic in sheets_write.TOPICS else "אחר"
+    assigned_to = params.get("assigned_to")
+    assigned_to = str(assigned_to).strip() if assigned_to else ""
+    logged_by = params.get("logged_by")
+    logged_by = str(logged_by).strip() if logged_by else "קבלה"
+    date_raw = params.get("date")
+    date = _validate_iso_date(date_raw) if date_raw else datetime.date.today().isoformat()
     return {
-        "customer_name": name,
-        "customer_phone": sheets_write._format_phone(phone),
-        "customer_id": customer_id,
-        "details": details,
-        "topic": topic,
+        "customer_name": name, "customer_phone": phone, "customer_id": customer_id,
+        "details": details, "topic": topic, "assigned_to": assigned_to, "logged_by": logged_by,
+        "date": date,
         "fingerprint": agent_context.fingerprint_complaint({"customer_name": name, "details": details}),
     }
 
 
 def _complaint_create_preview(resolved, ctx):
+    extra = f' · הועבר לטיפול: {resolved["assigned_to"]}' if resolved["assigned_to"] else ""
     return {
         "before": "(אין פנייה כזו — תיווצר שורה חדשה בגיליון)",
-        "after": f'{resolved["customer_name"]} · {resolved["customer_phone"]} · {resolved["topic"]} · {resolved["details"]}',
+        "after": (
+            f'{resolved["date"]} · {resolved["customer_name"]} · {resolved["customer_phone"] or "—"} · '
+            f'{resolved["topic"]} · {resolved["details"]}{extra}'
+        ),
         "warnings": [],
         "anchor": {"kind": "complaint_new"},
     }
 
 
 def _complaint_create_apply(resolved):
-    # Idempotency: log_complaint() has no row to fingerprint (it doesn't
-    # exist yet), so guard against a replayed approve by checking whether a
-    # matching row already exists instead.
-    for c in sheets_write.get_complaints():
-        if agent_context.fingerprint_complaint(c) == resolved["fingerprint"]:
-            raise ValueError("פנייה זהה כבר קיימת ברשימה — ייתכן שכבר נרשמה.")
-    ok, detail = sheets_write.log_complaint(
-        category=resolved["topic"], summary=resolved["details"], raw_input=resolved["details"], bot_reply="",
-        customer_name=resolved["customer_name"], customer_id=resolved["customer_id"],
-        customer_phone=resolved["customer_phone"], log_category=resolved["topic"], logged_by="קבלה",
+    # Idempotency check is scoped to today only — create_complaint() can
+    # now target any month, including one whose tab doesn't exist yet
+    # (it creates it), so there's no cheap way to dedupe-check an arbitrary
+    # future/past month without first creating a tab just to look inside
+    # it. Today is the one case this was ever cheap and correct for.
+    if resolved["date"] == datetime.date.today().isoformat():
+        for c in sheets_write.get_complaints():
+            if agent_context.fingerprint_complaint(c) == resolved["fingerprint"]:
+                raise ValueError("פנייה זהה כבר קיימת ברשימה — ייתכן שכבר נרשמה.")
+    target = datetime.date.fromisoformat(resolved["date"])
+    result = sheets_write.create_complaint(
+        target, customer_name=resolved["customer_name"], customer_id=resolved["customer_id"],
+        customer_phone=resolved["customer_phone"], details=resolved["details"], topic=resolved["topic"],
+        logged_by=resolved["logged_by"], assigned_to=resolved["assigned_to"],
     )
-    if not ok:
-        # Never report success on a local-fallback write — surface it as a
-        # failure so staff know to check complaints_fallback.jsonl / retry,
-        # rather than trusting a row that isn't actually in the Sheet yet.
-        raise ValueError(f"הפנייה לא נשמרה בגיליון בפועל ({detail}) — יש לבדוק ולנסות שוב.")
-    return {"customer_name": resolved["customer_name"], "logged": True}
+    return {"customer_name": resolved["customer_name"], "row": result.get("row"), "logged": True}
 
 
 # ============================================================
@@ -1379,6 +1663,18 @@ COMPLAINT_COLOR_FIELDS = (
     "details", "resolution", "assigned_to", "handled_by",
 )
 
+# Hebrew labels for the internal field keys above — used so a color-rule
+# preview reads as a sentence a human wrote ("הועבר לטיפול מכיל..."), not
+# an internal condition dump ("assigned_to contains..."). Both the model
+# and the staff-facing proposal card see this text.
+COMPLAINT_FIELD_LABELS = {
+    "customer_name": "שם לקוח", "customer_id": "מספר לקוח/ת.ז", "customer_phone": "טלפון",
+    "topic": "תחום", "details": "תוכן הפנייה", "resolution": "אופן הטיפול",
+    "assigned_to": "הועבר לטיפול", "handled_by": 'טופל ע"י',
+}
+
+COLOR_OP_LABELS = {"contains": "מכיל", "equals": "שווה בדיוק ל", "not_empty": "לא ריק"}
+
 _SCOPE_LABEL = {
     "current_month": "בחודש הנוכחי",
     "all_visible": "בכל החודשים המוצגים",
@@ -1400,31 +1696,6 @@ def _condition_matches(complaint, field, op, value):
         return bool(field_val)
     val = _color_norm(value)
     return field_val == val if op == "equals" else val in field_val
-
-
-def _ctx_complaints_current_month_full(msg):
-    """Every complaint in the current month, open or closed, full fields —
-    not the shortlisted top-15 (see module docstring above). Re-indexed
-    0..N-1 over just this subset so the indices shown to the model are
-    contiguous, not sparse leftovers from the unfiltered list."""
-    all_c = agent_context.complaints(open_only=False)
-    current_tab = sheets_write.current_tab()
-    entries = [c for c in all_c if c["tab"] == current_tab]
-    for i, c in enumerate(entries):
-        c["index"] = i
-    return entries, {c["index"] for c in entries}
-
-
-def _render_complaints_color_ctx(ctx):
-    entries, _ = ctx
-    if not entries:
-        return "(אין פניות בחודש הנוכחי)"
-    return "\n".join(
-        f'{c["index"]} | {c["name"] or "—"} | {c["phone"] or "—"} | {c["topic"] or "אחר"} | {c["status"]} | '
-        f'הועבר לטיפול: {c["assigned_to"] or "—"} | טופל ע"י: {c["handled_by"] or "—"} | '
-        f'אופן טיפול: {c["resolution"] or "—"} | {c["details_short"]}'
-        for c in entries
-    )
 
 
 def _parse_index_list(params, hint):
@@ -1461,7 +1732,7 @@ def _complaint_color_rows_validate(params, ctx):
 
 
 def _complaint_color_rows_preview(resolved, ctx):
-    names = ", ".join(c["name"] or "—" for c in resolved["picked"])
+    names = ", ".join(c["customer_name"] or "—" for c in resolved["picked"])
     n = len(resolved["picked"])
     return {
         "before": f'{n} פניות ללא צביעה חדשה',
@@ -1534,10 +1805,14 @@ def _complaint_color_rule_validate(params, ctx):
 
 def _complaint_color_rule_preview(resolved, ctx):
     n = len(resolved["matches"])
-    sample = ", ".join((c["name"] or "—") for c in resolved["matches"][:5])
+    sample = ", ".join((c["customer_name"] or "—") for c in resolved["matches"][:5])
     more = f" ועוד {n - 5}" if n > 5 else ""
     cond_label = " וגם ".join(
-        (f'{c["field"]} לא ריק' if c["op"] == "not_empty" else f'{c["field"]} {c["op"]} "{c["value"]}"')
+        (
+            f'{COMPLAINT_FIELD_LABELS[c["field"]]} {COLOR_OP_LABELS["not_empty"]}'
+            if c["op"] == "not_empty" else
+            f'{COMPLAINT_FIELD_LABELS[c["field"]]} {COLOR_OP_LABELS[c["op"]]} "{c["value"]}"'
+        )
         for c in resolved["conditions"]
     )
     warnings = []
@@ -1573,20 +1848,6 @@ def _complaint_color_rule_apply(resolved):
     return {"scope": resolved["scope"], "count": len(resolved["matches"])}
 
 
-def _ctx_complaint_color_clear(msg):
-    entries, allowed = _ctx_complaints_current_month_full(msg)
-    return {"entries": entries, "allowed": allowed, "rules": complaint_colors.load()["rules"]}
-
-
-def _render_complaint_color_clear_ctx(ctx):
-    rows_block = _render_complaints_color_ctx((ctx["entries"], ctx["allowed"]))
-    if ctx["rules"]:
-        rules_block = "\n".join(f'"{r["label"]}" — צבע {_COLOR_LABELS[r["color"]]}' for r in ctx["rules"])
-    else:
-        rules_block = "(אין כללי צביעה פעילים)"
-    return f"פניות החודש הנוכחי (לצביעה ידנית):\n{rows_block}\n\nכללי צביעה פעילים (לביטול):\n{rules_block}"
-
-
 def _complaint_color_clear_validate(params, ctx):
     target = params.get("target")
     if target == "rows":
@@ -1604,7 +1865,7 @@ def _complaint_color_clear_validate(params, ctx):
 
 def _complaint_color_clear_preview(resolved, ctx):
     if resolved["target"] == "rows":
-        names = ", ".join(c["name"] or "—" for c in resolved["picked"])
+        names = ", ".join(c["customer_name"] or "—" for c in resolved["picked"])
         n = len(resolved["picked"])
         return {
             "before": f"{n} פניות צבועות",
@@ -1771,6 +2032,27 @@ def _roster_cell_clear_apply(resolved):
 # rule (sport-center-bot.md, set 2026-08-16): the dashboard already had this
 # button; the agent didn't have the matching tool until now.
 
+def _parse_roster_answers(raw):
+    """"שאלה1|תשובה1;;שאלה2|תשובה2" -> roster_parse.parse_week's answers
+    shape ([{"question","answer"}, ...]) — the flat-string encoding every
+    multi-value field param in this registry uses (fields are limited to
+    str/int/bool/enum, no nesting/arrays, to keep a 70B model's JSON
+    honest). The dashboard's own QuestionsPanel collects the same pairs
+    through real form fields; this is the agent's equivalent round-trip."""
+    if not raw:
+        return None
+    answers = []
+    for pair in str(raw).split(";;"):
+        pair = pair.strip()
+        if not pair:
+            continue
+        if "|" not in pair:
+            raise AgentValidationError('פורמט answers לא תקין — יש להשתמש ב"שאלה|תשובה", זוגות מופרדים ב-;; .')
+        q, a = pair.split("|", 1)
+        answers.append({"question": q.strip(), "answer": a.strip()})
+    return answers or None
+
+
 def _roster_generate_week_validate(params, ctx):
     if ctx is None:
         raise AgentValidationError("אין טבלת משמרות טעונה.")
@@ -1778,20 +2060,27 @@ def _roster_generate_week_validate(params, ctx):
     date = _parse_roster_date(params.get("date"))
     sunday_iso = roster_render.sunday_of(date).isoformat()
     week = roster_render.get_week(roster, sunday_iso)
+    answers = _parse_roster_answers(params.get("answers"))
 
     try:
-        parsed = roster_parse.parse_week(roster, sunday_iso, week)
+        parsed = roster_parse.parse_week(roster, sunday_iso, week, answers=answers)
     except ValueError as e:
         raise AgentValidationError(str(e))
 
     if parsed["status"] == "questions":
+        workers = roster_render.workers_by_id(roster)
         compiled = " · ".join(
-            f'{q.get("worker_name") or q.get("worker_id", "")}: {q.get("question", "")}'
+            f'{q.get("worker_name") or workers.get(q.get("worker_id"), {}).get("name") or "עובד/ת"}: {q.get("question", "")}'
             for q in parsed["questions"]
         )
+        # 2026-08-25 (Phase 6): the dashboard's own QuestionsPanel collects
+        # answers and re-runs the same solver call — this closes the gap on
+        # the agent side too, instead of forcing a permanent-notes edit for
+        # what might be a one-off clarification.
         raise AgentValidationError(
             "לפני שיבוץ אוטומטי יש להבהיר כמה הערות מעורפלות — "
-            f"{compiled}. אפשר לעדכן את ההערות (roster_worker_note_set) ואז לבקש את השיבוץ שוב."
+            f'{compiled}. יש לשאול את הצוות ולקרוא שוב לכלי הזה עם answers (פורמט "שאלה|תשובה", '
+            'זוגות מופרדים ב-;;), או לעדכן את ההערות הקבועות של העובד/ת אם מדובר במידע קבוע.'
         )
 
     result = roster_solver.solve_week(
@@ -1812,11 +2101,25 @@ def _roster_generate_week_preview(resolved, ctx):
     after_roster = roster_render.set_week(roster, sunday_iso, next_week)
     after_text = roster_render.render_week_text(after_roster, sunday_iso)
 
+    slots = roster_render.slots_by_id(roster)
+    workers = roster_render.workers_by_id(roster)
+
+    def _slot_label(slot_id):
+        return slots.get(slot_id, {}).get("label", slot_id)
+
+    def _worker_name(worker_id):
+        return workers.get(worker_id, {}).get("name", worker_id)
+
+    # Reaches BOTH the staff-facing proposal card and the model's own tool-
+    # result text (agent.py folds `warnings` into the reply) — raw slot ids
+    # (morning/mid/evening) and worker ids here would be the same leak class
+    # already fixed once in get_roster's snapshot (agent_tools.py), just via
+    # a different code path.
     warnings = [
-        f'לא נמצא כיסוי ל-{u["weekday"]} {u["slot"]} — נדרשו {u["required"]}, שובצו {u["filled"]}.'
+        f'לא נמצא כיסוי ל-{u["weekday"]} {_slot_label(u["slot"])} — נדרשו {u["required"]}, שובצו {u["filled"]}.'
         for u in result["unfilled"]
     ] + [
-        f'שיבוץ קיים סותר זמינות: {c["worker_id"]} ב-{c["date"]} ({c["slot"]}).'
+        f'שיבוץ קיים סותר זמינות: {_worker_name(c["worker_id"])} ב-{c["date"]} ({_slot_label(c["slot"])}).'
         for c in result["conflicts"]
     ] + result["solver_notes"]
 
@@ -1937,6 +2240,87 @@ def _roster_worker_note_set_apply(resolved):
     ]
     roster_render.save_roster(roster)
     return {"worker_id": resolved["worker_id"], "notes": resolved["notes"]}
+
+
+# ---- roster_weekly_note_set / roster_week_clear ----
+# 2026-08-25 (Phase 6): weekly_notes (the per-week "הערות לשבוע" column —
+# this week's specific availability, distinct from a worker's PERMANENT
+# general_notes above) had no agent action at all — roster_parse.py
+# consumes exactly this column, so the agent could read it (Phase 5's
+# get_roster) but never write it.
+
+def _roster_weekly_note_set_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
+    date = _parse_roster_date(params.get("date"))
+    sunday_iso = roster_render.sunday_of(date).isoformat()
+    notes = params.get("notes")
+    notes = notes.strip() if isinstance(notes, str) else ""
+    return {"worker_id": worker["id"], "worker_name": worker["name"], "sunday_iso": sunday_iso, "notes": notes}
+
+
+def _roster_weekly_note_set_preview(resolved, ctx):
+    roster = ctx
+    week = roster_render.get_week(roster, resolved["sunday_iso"])
+    before = (week.get("weekly_notes") or {}).get(resolved["worker_id"], "")
+    return {
+        "before": f'{resolved["worker_name"]} — הערה לשבוע {resolved["sunday_iso"]}: {before or "—"}',
+        "after": f'{resolved["worker_name"]} — הערה לשבוע {resolved["sunday_iso"]}: {resolved["notes"] or "—"}',
+        "warnings": [],
+        "anchor": {"kind": "roster_week", "sunday_iso": resolved["sunday_iso"]},
+    }
+
+
+def _roster_weekly_note_set_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    week = roster_render.get_week(roster, resolved["sunday_iso"])
+    notes = dict(week.get("weekly_notes") or {})
+    notes[resolved["worker_id"]] = resolved["notes"]
+    week = dict(week, weekly_notes=notes)
+    roster = roster_render.set_week(roster, resolved["sunday_iso"], week)
+    roster_render.save_roster(roster)
+    return {"worker_id": resolved["worker_id"], "sunday_iso": resolved["sunday_iso"], "notes": resolved["notes"]}
+
+
+def _roster_week_clear_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    date = _parse_roster_date(params.get("date"))
+    sunday_iso = roster_render.sunday_of(date).isoformat()
+    week_end = datetime.date.fromisoformat(sunday_iso) + datetime.timedelta(days=6)
+    if week_end < datetime.date.today():
+        raise AgentValidationError("אי אפשר לנקות שבוע שכבר עבר לגמרי.")
+    include_notes = bool(params.get("include_notes"))
+    return {"sunday_iso": sunday_iso, "include_notes": include_notes}
+
+
+def _roster_week_clear_preview(resolved, ctx):
+    roster = ctx
+    before_text = roster_render.render_week_text(roster, resolved["sunday_iso"])
+    notes_suffix = " כולל הערות השבוע" if resolved["include_notes"] else " (הערות השבוע נשארות)"
+    return {
+        "before": before_text,
+        "after": f'(כל השיבוצים לשבוע {resolved["sunday_iso"]} יימחקו{notes_suffix})',
+        "warnings": ["פעולה בלתי הפיכה על שבוע שלם"],
+        "anchor": {"kind": "roster_week", "sunday_iso": resolved["sunday_iso"]},
+    }
+
+
+def _roster_week_clear_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    week = {"status": "draft", "weekly_notes": {}, "assignments": {}, "solver_notes": [], "unfilled": [], "conflicts": []}
+    if not resolved["include_notes"]:
+        existing = roster_render.get_week(roster, resolved["sunday_iso"])
+        week["weekly_notes"] = dict(existing.get("weekly_notes") or {})
+    roster = roster_render.set_week(roster, resolved["sunday_iso"], week)
+    roster_render.save_roster(roster)
+    return {"sunday_iso": resolved["sunday_iso"]}
 
 
 # ---- roster_rule_add / roster_rule_set / roster_rule_delete ----
@@ -2071,122 +2455,16 @@ def _roster_rule_delete_apply(resolved):
     return {"index": idx}
 
 
-def _ctx_roster(msg):
-    return roster_render.load_roster()
-
-
-def _ctx_roster_rules(msg):
-    roster = roster_render.load_roster()
-    rules = roster.get("general_instructions") or [] if roster else []
-    return [{"index": i, "text": r} for i, r in enumerate(rules)], None
-
-
-def _render_roster_ctx(roster):
-    if roster is None:
-        return "אין טבלת משמרות טעונה."
-    lines = []
-    rules = roster.get("general_instructions") or []
-    if rules:
-        lines.append("הנחיות כלליות קיימות לשיבוץ: " + " · ".join(rules))
-    lines.append("עובדי קבלה פעילים:")
-    for w in roster["workers"]:
-        if not w.get("active", True):
-            continue
-        suffix = f' (הערות קבועות: {w["general_notes"]})' if w.get("general_notes") else ""
-        lines.append(f'- {w["name"]}{suffix}')
-    lines.append("משמרות אפשריות: " + ", ".join(f'{s["label"]} ({s["time"]})' for s in roster["shift_slots"]))
-    lines.append(
-        "מזהי משמרת לפרמטר value בקריאות לכלים בלבד — אסור להזכיר אותם בשיחה עם הצוות, "
-        "רק את השם בעברית: " + ", ".join(f'{s["label"]}={s["id"]}' for s in roster["shift_slots"])
-    )
-    return "\n".join(lines)
-
-
-def _render_roster_rules_ctx(ctx):
-    entries, _ = ctx
-    if not entries:
-        return "(אין הנחיות כלליות כרגע)"
-    return "\n".join(f'{e["index"]} | {e["text"]}' for e in entries)
-
-
-# ============================================================
-# Context helpers (shape: (entries, allowed_indices) or raw value)
-# ============================================================
-
-def _ctx_notices(msg):
-    return agent_context.notices(), None
-
-
-def _ctx_kb_price(msg):
-    return agent_context.kb_items(kind="price"), None
-
-
-def _ctx_kb_hours(msg):
-    return agent_context.kb_items(kind="hours"), None
-
-
-def _ctx_kb_text_shortlisted(msg):
-    return agent_context.shortlist(
-        agent_context.kb_items(kind="text"), msg, text_of=agent_context.kb_item_text, k=20
-    )
-
-
-def _ctx_kb_sections(msg):
-    return agent_context.kb_sections(), None
-
-
-def _ctx_kb_topics(msg):
-    return agent_context.kb_topics(), None
-
-
-def _ctx_kb_any_shortlisted(msg):
-    return agent_context.shortlist(
-        agent_context.kb_items(kind=None), msg, text_of=agent_context.kb_item_text, k=20
-    )
-
-
-def _ctx_schedule(msg):
-    return agent_context.schedule_summary()
-
-
-def _ctx_complaints_shortlisted(msg):
-    return agent_context.shortlist(
-        agent_context.complaints(open_only=True), msg,
-        text_of=lambda c: f'{c["name"]} {c["details"]}', k=15,
-    )
-
-
-def _render_notices_ctx(ctx):
-    entries, _ = ctx
-    return agent_context.render_notice_lines(entries)
-
-
-def _render_kb_ctx(ctx):
-    entries, _ = ctx
-    return agent_context.render_kb_lines(entries)
-
-
-def _render_kb_sections_ctx(ctx):
-    entries, _ = ctx
-    return agent_context.render_kb_section_lines(entries)
-
-
-def _render_kb_topics_ctx(ctx):
-    entries, _ = ctx
-    return agent_context.render_kb_topic_lines(entries)
-
-
-def _render_schedule_ctx(ctx):
-    return agent_context.render_schedule_lines(ctx)
-
-
-def _render_complaints_ctx(ctx):
-    entries, _ = ctx
-    return agent_context.render_complaint_lines(entries)
-
-
 # ============================================================
 # Registry
+#
+# Context wiring removed 2026-08-25 (Phase 0): every action's live context
+# comes from agent_tools.context_for_action / ACTION_NAMESPACE, which
+# reimplements this against agent_context's public API independently of
+# this registry. The (context=, context_render=) kwargs and the _ctx_*/
+# _render_*_ctx helpers that used to sit here were never called by
+# anything — see agent_tools.py's module docstring (~:18-39) for why the
+# duplication was a real hazard (it already caused one misdiagnosis).
 # ============================================================
 
 ACTIONS = {
@@ -2194,10 +2472,9 @@ ACTIONS = {
         id="notice_create", label="הודעות מיוחדות", section="special",
         description="לפרסם הודעה זמנית/חריגה חדשה (סגירת מתקן, אירוע, הנחיית חירום)",
         examples=["תכתוב הודעה שהבריכה סגורה מחר לתחזוקה"],
-        context=_ctx_notices, context_render=_render_notices_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("text", "str", True, "תוכן ההודעה בעברית, משפט ברור ומלא — תאריך מוחלט בפועל (למשל \"ביום חמישי, 21.08\"), לעולם לא \"מחר\"/\"היום\""),
-            ("priority", "enum(high|normal)", False, "high לדחוף/דחוף, אחרת normal"),
             ("expires_on", "str", False, "תאריך תפוגה בפורמט YYYY-MM-DD — ההודעה תושבת אוטומטית אחריו. חובה כשההודעה מתייחסת לתאריך/תקופה מוגבלים"),
         ],
         validate=_notice_create_validate, preview=_notice_create_preview, apply=_notice_create_apply,
@@ -2207,7 +2484,7 @@ ACTIONS = {
         id="notice_update_text", label="הודעות מיוחדות", section="special",
         description="לעדכן את הנוסח של הודעה קיימת",
         examples=["תעדכן את ההודעה על הבריכה שהיא סגורה עד יום ראשון"],
-        context=_ctx_notices, context_render=_render_notices_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
             ("text", "str", True, "הנוסח המעודכן, משפט ברור ומלא"),
@@ -2219,7 +2496,7 @@ ACTIONS = {
         id="notice_set_active", label="הודעות מיוחדות", section="special",
         description="להפעיל או להשבית הודעה קיימת (בלי למחוק אותה)",
         examples=["תבטל את ההודעה על מגרשי הטניס", "תפעיל שוב את ההודעה על הבריכה"],
-        context=_ctx_notices, context_render=_render_notices_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
             ("active", "bool", True, "true להפעיל, false להשבית"),
@@ -2231,7 +2508,7 @@ ACTIONS = {
         id="notice_delete", label="הודעות מיוחדות", section="special",
         description="למחוק הודעה קיימת לצמיתות",
         examples=["תמחק את ההודעה על מצב חירום"],
-        context=_ctx_notices, context_render=_render_notices_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("notice_index", "int", True, "אינדקס ההודעה מהרשימה")],
         validate=_notice_delete_validate, preview=_notice_delete_preview, apply=_notice_delete_apply,
         needs_rebuild=True, destructive=True,
@@ -2240,7 +2517,7 @@ ACTIONS = {
         id="notice_set_expiry", label="הודעות מיוחדות", section="special",
         description="לקבוע או לבטל תאריך תפוגה להודעה קיימת — ההודעה תושבת אוטומטית אחרי התאריך, בלי למחוק אותה",
         examples=["תשבית את ההודעה על הבריכה אחרי יום חמישי הקרוב", "תבטל את תאריך התפוגה של ההודעה על מגרשי הטניס"],
-        context=_ctx_notices, context_render=_render_notices_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
             ("expires_on", "str", False, "תאריך תפוגה בפורמט YYYY-MM-DD, או ריק/לא צוין כדי לבטל תפוגה קיימת"),
@@ -2252,11 +2529,12 @@ ACTIONS = {
         id="kb_price_set", label="מאגר ידע", section="kb",
         description="לעדכן מחיר (רגיל ו/או מוזל) של פריט קיים במאגר הידע",
         examples=["תעדכן את מחיר הכניסה החד פעמית לבריכה ל-45 שקל", "תשנה את מחיר המנוי החודשי במכון ל-165"],
-        context=_ctx_kb_price, context_render=_render_kb_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("item_index", "int", True, "אינדקס הפריט מהרשימה"),
             ("price", "str", True, "המחיר החדש, ספרות בלבד"),
-            ("discounted", "str", False, "מחיר מוזל חדש, ספרות בלבד, או לא לציין כדי להשאיר ללא שינוי"),
+            ("discounted", "str", False, 'מחיר מוזל חדש, ספרות בלבד; מחרוזת ריקה ("") מבטלת הנחה קיימת; לא לציין כדי להשאיר ללא שינוי'),
+            ("label", "str", False, "תווית מעודכנת לפריט, אם משנים אותה — לא לציין כדי להשאיר כפי שהיא"),
         ],
         validate=_kb_price_set_validate, preview=_kb_price_set_preview, apply=_kb_price_set_apply,
         needs_rebuild=True, destructive=False,
@@ -2265,10 +2543,11 @@ ACTIONS = {
         id="kb_hours_set", label="מאגר ידע", section="kb",
         description="לעדכן שעות פעילות קבועות (למשל שעות חדר כושר ביום שישי)",
         examples=["שעות חדר הכושר בשישי יהיו 6:00-16:00", "שעות החדכ בשישי יהיו 6:00-16:00"],
-        context=_ctx_kb_hours, context_render=_render_kb_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("item_index", "int", True, "אינדקס פריט השעות מהרשימה"),
             ("value", "str", True, "השעות החדשות, בפורמט HH:MM-HH:MM"),
+            ("label", "str", False, "תווית מעודכנת לפריט, אם משנים אותה — לא לציין כדי להשאיר כפי שהיא"),
         ],
         validate=_kb_hours_set_validate, preview=_kb_hours_set_preview, apply=_kb_hours_set_apply,
         needs_rebuild=True, destructive=False,
@@ -2277,7 +2556,7 @@ ACTIONS = {
         id="kb_text_set", label="מאגר ידע", section="kb",
         description="לתקן/לעדכן כלל או משפט קיים במאגר הידע (מדיניות, נהלים וכד')",
         examples=["תתקן את הכלל על גיל מינימלי בחדר כושר ל-16", "תעדכן בחדכ שהכניסה מגיל 14"],
-        context=_ctx_kb_text_shortlisted, context_render=_render_kb_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("item_index", "int", True, "אינדקס השורה מהרשימה"),
             ("text", "str", True, "הנוסח המעודכן"),
@@ -2285,26 +2564,38 @@ ACTIONS = {
         validate=_kb_text_set_validate, preview=_kb_text_set_preview, apply=_kb_text_set_apply,
         needs_rebuild=True, destructive=False,
     ),
-    "kb_text_add": Action(
-        id="kb_text_add", label="מאגר ידע", section="kb",
-        description="להוסיף שורה/כלל חדש לסעיף קיים במאגר הידע",
-        examples=["תוסיף לכללי הבריכה שחובה כובע ים"],
-        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+    "kb_item_add": Action(
+        id="kb_item_add", label="מאגר ידע", section="kb",
+        description="להוסיף פריט חדש לסעיף קיים במאגר הידע — כלל/שורת טקסט (ברירת מחדל), או פריט מחיר/שעות/מחיר מדורג לפי type",
+        examples=["תוסיף לכללי הבריכה שחובה כובע ים", "תוסיף פריט מחיר חדש: כניסת אורח, 60 שקל"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("section_index", "int", True, "אינדקס הסעיף מהרשימה"),
-            ("text", "str", True, "השורה החדשה"),
+            ("type", "enum(text|hours|price|tiered_price)", False, "סוג הפריט להוספה — ברירת מחדל text"),
+            ("text", "str", False, "תוכן השורה — נדרש כש-type=text"),
+            ("label", "str", False, "תווית הפריט — נדרש עבור hours/price/tiered_price"),
+            ("value", "str", False, "שעות בפורמט HH:MM-HH:MM — נדרש כש-type=hours"),
+            ("price", "str", False, "מחיר, ספרות בלבד — נדרש כש-type=price"),
+            ("discounted", "str", False, "מחיר מוזל, ספרות בלבד — אופציונלי עבור type=price"),
+            ("base", "int", False, "מחיר בסיס — נדרש כש-type=tiered_price"),
+            ("unit_price", "int", False, "תוספת מחיר ליחידה — נדרש כש-type=tiered_price"),
+            ("min_units", "int", False, "מספר יחידות מינימלי — נדרש כש-type=tiered_price"),
+            ("max_units", "int", False, "מספר יחידות מקסימלי — נדרש כש-type=tiered_price"),
+            ("unit_label_singular", "str", False, "יחידת מידה ליחיד (למשל \"חודש\") — נדרש כש-type=tiered_price"),
+            ("unit_label_plural", "str", False, "יחידת מידה לרבים (למשל \"חודשים\") — נדרש כש-type=tiered_price"),
         ],
-        validate=_kb_text_add_validate, preview=_kb_text_add_preview, apply=_kb_text_add_apply,
+        validate=_kb_item_add_validate, preview=_kb_item_add_preview, apply=_kb_item_add_apply,
         needs_rebuild=True, destructive=False,
     ),
     "kb_section_header_set": Action(
         id="kb_section_header_set", label="מאגר ידע", section="kb",
-        description="לשנות את הכותרת של סעיף קיים במאגר הידע",
+        description="לשנות את הכותרת של סעיף קיים במאגר הידע — כברירת מחדל מחליף את כל הכותרות בכותרת אחת; header_index משנה רק שורת כותרת ספציפית בסעיף עם כמה שורות כותרת",
         examples=["תשנה את הכותרת של סעיף המחירון ל'מחירון 2026'", "תעדכן את כותרת נהלי הבריכה"],
-        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("section_index", "int", True, "אינדקס הסעיף מהרשימה"),
-            ("header", "str", True, "הכותרת החדשה, מלאה"),
+            ("header", "str", True, "הכותרת החדשה"),
+            ("header_index", "int", False, "אינדקס שורת הכותרת הספציפית לשינוי (0=הראשונה) — לא לציין כדי להחליף את כל הכותרות בכותרת אחת"),
         ],
         validate=_kb_section_header_set_validate, preview=_kb_section_header_set_preview,
         apply=_kb_section_header_set_apply, needs_rebuild=True, destructive=False,
@@ -2313,7 +2604,7 @@ ACTIONS = {
         id="kb_section_add", label="מאגר ידע", section="kb",
         description="להוסיף קטגוריה (סעיף) חדשה וריקה תחת נושא קיים במאגר הידע",
         examples=["תוסיף קטגוריה חדשה בבריכה בשם 'חוגי שחייה'", "תפתח סעיף חדש בחדר כושר לציוד אישי"],
-        context=_ctx_kb_topics, context_render=_render_kb_topics_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("topic_index", "int", True, "אינדקס הנושא מהרשימה"),
             ("header", "str", True, "הכותרת של הקטגוריה החדשה"),
@@ -2325,7 +2616,7 @@ ACTIONS = {
         id="kb_section_delete", label="מאגר ידע", section="kb",
         description="למחוק קטגוריה (סעיף) שלמה במאגר הידע, כולל כל הפריטים בתוכה",
         examples=["תמחק את הקטגוריה של חוגי שחייה", "תוריד את הסעיף על ציוד אישי בחדר כושר"],
-        context=_ctx_kb_sections, context_render=_render_kb_sections_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("section_index", "int", True, "אינדקס הסעיף למחיקה מהרשימה")],
         validate=_kb_section_delete_validate, preview=_kb_section_delete_preview,
         apply=_kb_section_delete_apply, needs_rebuild=True, destructive=True,
@@ -2334,7 +2625,7 @@ ACTIONS = {
         id="kb_item_delete", label="מאגר ידע", section="kb",
         description="למחוק פריט קיים (מחיר, שעות, או שורת מדיניות) ממאגר הידע",
         examples=["תמחק את הסעיף על הנחת חייל בחדר כושר", "תוריד את ההנחה לחיילים במכון"],
-        context=_ctx_kb_any_shortlisted, context_render=_render_kb_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("item_index", "int", True, "אינדקס הפריט מהרשימה")],
         validate=_kb_item_delete_validate, preview=_kb_item_delete_preview, apply=_kb_item_delete_apply,
         needs_rebuild=True, destructive=True,
@@ -2343,7 +2634,7 @@ ACTIONS = {
         id="schedule_day_set", label="טבלת שעות חודשית", section="hours",
         description="לקבוע חריגה/סגירה ליום ספציפי בלוח הזמנים הטעון (נשמר כטיוטה)",
         examples=["המרכז סגור ב-12 בספטמבר, ראש השנה", "ב-6.9 בבריכה תהיה רחצה נפרדת לנשים 13:00-15:00"],
-        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
             ("closed", "bool", False, "true אם המרכז סגור לגמרי באותו יום"),
@@ -2361,7 +2652,7 @@ ACTIONS = {
         id="schedule_day_reset", label="טבלת שעות חודשית", section="hours",
         description="לבטל חריגה קיימת ליום מסוים ולהחזיר אותו לברירת המחדל השבועית",
         examples=["תבטל את החריגה ל-12 בספטמבר"],
-        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD")],
         validate=_schedule_day_reset_validate, preview=_schedule_day_reset_preview, apply=_schedule_day_reset_apply,
         needs_rebuild=False, destructive=False, gated=False,
@@ -2370,23 +2661,25 @@ ACTIONS = {
         id="schedule_weekly_default_set", label="טבלת שעות חודשית", section="hours",
         description="לעדכן את שעות/אירועי ברירת המחדל השבועיים ליום קבוע (לא חריגה חד-פעמית)",
         examples=["שעות ברירת המחדל בימי שישי יהיו בריכה 6:00-17:00", "בכל יום שני יש אירובי מים 7:00-7:45"],
-        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("weekday_name", "enum(ראשון|שני|שלישי|רביעי|חמישי|שישי|שבת)", True, "שם היום בעברית"),
             ("pool", "str", False, "שעות בריכה, פורמט HH:MM-HH:MM"),
             ("gym", "str", False, "שעות חדר כושר, פורמט HH:MM-HH:MM"),
             ("events", "str", False, 'אירועים קבועים ליום זה, פורמט "שם HH:MM-HH:MM; שם HH:MM-HH:MM" — לא מצוין משאיר ללא שינוי'),
-            ("separate", "str", False, 'רחצה נפרדת קבועה ליום זה — לא מצוין משאיר ללא שינוי'),
+            ("separate", "str", False, 'רחצה נפרדת קבועה ליום זה (שבוע א׳ אם יש חילופי שבועות) — לא מצוין משאיר ללא שינוי'),
+            ("separate_b", "str", False, "רחצה נפרדת לשבוע ב׳ החלופי, אם יש חילופי שבועות ליום זה — לא מצוין משאיר ללא שינוי"),
             ("announcements", "str", False, "הודעות קבועות ליום זה — לא מצוין משאיר ללא שינוי"),
+            ("month_key", "str", False, "חודש היעד, פורמט YYYY-MM — ברירת מחדל: החודש הנוכחי"),
         ],
         validate=_schedule_weekly_default_set_validate, preview=_schedule_weekly_default_set_preview,
         apply=_schedule_weekly_default_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "schedule_day_entry_set": Action(
         id="schedule_day_entry_set", label="טבלת שעות חודשית", section="hours",
-        description='להוסיף/להחליף אירועים, רחצה נפרדת, או הודעות ליום ספציפי בקטגוריה אחת בלבד (נשמר כטיוטה) — מתאים יותר מ-schedule_day_set כשמדובר רק בקטגוריה אחת',
+        description="להוסיף/להחליף אירועים, רחצה נפרדת, או הודעות ליום ספציפי בקטגוריה אחת בלבד (נשמר כטיוטה) — מתאים כשמדובר רק בקטגוריה אחת, בלי לגעת בקטגוריות האחרות של אותו יום",
         examples=["תוסיף אירובי מים ביום שני 7:30-8:15", "בשישי הקרוב אין רחצה נפרדת"],
-        context=_ctx_schedule, context_render=_render_schedule_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
             ("category", "enum(אירועים|רחצה נפרדת|הודעות)", True, "הקטגוריה לעדכון"),
@@ -2399,74 +2692,102 @@ ACTIONS = {
         id="schedule_publish", label="טבלת שעות חודשית", section="hours",
         description="לפרסם את הלוח הטעון ולעדכן את הבוט (אחרי שהחריגות כבר נשמרו כטיוטה)",
         examples=["תפרסם את לוח הזמנים"],
-        context=_ctx_schedule, context_render=_render_schedule_ctx,
-        fields=[],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("month_key", "str", False, "חודש לפרסום, פורמט YYYY-MM — ברירת מחדל: החודש הנוכחי"),
+        ],
         validate=_schedule_publish_validate, preview=_schedule_publish_preview, apply=_schedule_publish_apply,
         needs_rebuild=True, destructive=False,
     ),
-    "complaint_assign": Action(
-        id="complaint_assign", label="פניות ציבור", section="complaints",
-        description="להעביר פנייה פתוחה קיימת לטיפול הקבלה או גורם מסוים",
-        examples=["תעביר את הפנייה של מאיה נוח לטיפול הקבלה"],
-        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
-        fields=[
-            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
-            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
-            ("assigned_to", "str", False, "שם הגורם שהפנייה מועברת אליו לטיפול, ברירת מחדל קבלה"),
-        ],
-        validate=_complaint_assign_validate, preview=_complaint_assign_preview, apply=_complaint_assign_apply,
-        needs_rebuild=False, destructive=False,
+    "schedule_toggle_alternation": Action(
+        id="schedule_toggle_alternation", label="טבלת שעות חודשית", section="hours",
+        description="להחליף איזה שבוע (א׳/ב׳) פעיל לרחצה נפרדת מתחלפת בחודש — אותה פעולה שמפעיל כפתור החילוף בלוח השעות",
+        examples=["תהפוך את השבועות המתחלפים לרחצה נפרדת"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[("month_key", "str", False, "חודש היעד, פורמט YYYY-MM — ברירת מחדל: החודש הנוכחי")],
+        validate=_schedule_toggle_alternation_validate, preview=_schedule_toggle_alternation_preview,
+        apply=_schedule_toggle_alternation_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "complaint_resolve": Action(
         id="complaint_resolve", label="פניות ציבור", section="complaints",
-        description="לסמן פנייה פתוחה קיימת כטופלה",
-        examples=["תסגור את הפנייה על המים הקרים, טופל", "התלונה של יוסי על החדכ טופלה"],
-        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+        description="לסמן פנייה אחת או כמה פניות כטופלו",
+        examples=["תסגור את הפנייה על המים הקרים, טופל", "התלונה של יוסי על החדכ טופלה", "תסמן כטופלו את כל הפניות שמצאת"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
-            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
-            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
+            ("indices", "str", True, "אינדקס אחד או כמה, מופרדים בפסיק (למשל \"5\" או \"0,3,7\") — רק פניות שהוצגו בתוצאות search_complaints"),
+            ("customer_name", "str", False, "שם הלקוח, כפי שמופיע ברשימה — חובה רק כשמצוין אינדקס יחיד, לאימות שזו אכן הפנייה הנכונה"),
             ("resolution_note", "str", False, "תיאור קצר של אופן הטיפול"),
         ],
         validate=_complaint_resolve_validate, preview=_complaint_resolve_preview, apply=_complaint_resolve_apply,
         needs_rebuild=False, destructive=False,
     ),
-    "complaint_dismiss": Action(
-        id="complaint_dismiss", label="פניות ציבור", section="complaints",
-        description="לדחות/לסגור פנייה קיימת שאינה פנייה אמיתית — זו הדרך למחוק פנייה מהרשימה הפתוחה",
-        examples=["תמחק את הפנייה הזאת, זו לא פנייה אמיתית"],
-        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
-        fields=[
-            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
-            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
-            ("reason", "str", False, "הסיבה לדחייה"),
+    "complaint_update": Action(
+        id="complaint_update", label="פניות ציבור", section="complaints",
+        description=(
+            "לעדכן שדה אחד או כמה בפנייה אחת או כמה פניות בבת אחת — כולל להעביר לטיפול, לתקן פרטי לקוח/תוכן/תחום, "
+            "או לפתוח מחדש פנייה סגורה (resolution=\"\" מוחק את אופן הטיפול ופותח אותה מחדש)."
+        ),
+        examples=[
+            "תעביר את הפנייה של מאיה נוח לטיפול הקבלה", "תתקן את הפירוט בפנייה של דנה — היא התלוננה על המקלחות",
+            "תפתח מחדש את הפנייה של יוסי, לא באמת טופל",
         ],
-        validate=_complaint_dismiss_validate, preview=_complaint_dismiss_preview, apply=_complaint_dismiss_apply,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("indices", "str", True, "אינדקס אחד או כמה, מופרדים בפסיק — רק פניות שהוצגו בתוצאות search_complaints"),
+            ("customer_name", "str", False, "שם הלקוח, כפי שמופיע ברשימה — חובה רק כשמצוין אינדקס יחיד, לאימות שזו אכן הפנייה הנכונה"),
+            ("new_customer_name", "str", False, "שם לקוח מתוקן, אם משנים אותו"),
+            ("customer_id", "str", False, "מספר לקוח/ת.ז מתוקן"),
+            ("customer_phone", "str", False, "טלפון מתוקן"),
+            ("logged_by", "str", False, "מי רשם/ה את הפנייה, אם משנים"),
+            ("details", "str", False, "תיאור/פירוט הפנייה המעודכן"),
+            ("topic", 'enum(חד"כ|בריכה|אחר)', False, "תחום מעודכן"),
+            ("assigned_to", "str", False, "למי הפנייה מועברת לטיפול"),
+            ("handled_by", "str", False, "מי טיפל בפועל"),
+            ("resolution", "str", False, "אופן הטיפול — מחרוזת ריקה מוחקת ופותחת את הפנייה מחדש"),
+            ("resolved_date", "str", False, "תאריך הטיפול, פורמט DD/MM"),
+        ],
+        validate=_complaint_update_validate, preview=_complaint_update_preview, apply=_complaint_update_apply,
         needs_rebuild=False, destructive=False,
     ),
-    "complaint_edit_details": Action(
-        id="complaint_edit_details", label="פניות ציבור", section="complaints",
-        description="לתקן/לעדכן את תיאור הפנייה (פירוט הפנייה) של פנייה קיימת",
-        examples=["תתקן את הפירוט בפנייה של דנה — היא התלוננה על המקלחות"],
-        context=_ctx_complaints_shortlisted, context_render=_render_complaints_ctx,
+    "complaint_delete": Action(
+        id="complaint_delete", label="פניות ציבור", section="complaints",
+        description="למחוק פנייה אחת או כמה פניות לצמיתות מהגיליון (מגובה בתיעוד נסתר לפני המחיקה) — פעולה בלתי הפיכה, שונה מ\"טופל\"/\"נדחה\"",
+        examples=["תמחק את הפנייה הזאת", "תמחק את כל הפניות מהחודש שעבר שהועברו לברוך"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
-            ("complaint_index", "int", True, "אינדקס הפנייה מהרשימה"),
-            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
-            ("details", "str", True, "הפירוט המעודכן"),
+            ("indices", "str", True, "אינדקס אחד או כמה, מופרדים בפסיק — רק פניות שהוצגו בתוצאות search_complaints"),
+            ("customer_name", "str", False, "שם הלקוח, כפי שמופיע ברשימה — חובה רק כשמצוין אינדקס יחיד, לאימות שזו אכן הפנייה הנכונה"),
         ],
-        validate=_complaint_edit_details_validate, preview=_complaint_edit_details_preview,
-        apply=_complaint_edit_details_apply, needs_rebuild=False, destructive=False,
+        validate=_complaint_delete_validate, preview=_complaint_delete_preview, apply=_complaint_delete_apply,
+        needs_rebuild=False, destructive=True,
+    ),
+    "complaint_duplicate": Action(
+        id="complaint_duplicate", label="פניות ציבור", section="complaints",
+        description="לשכפל פנייה קיימת לתאריך/חודש אחר — יוצר פנייה חדשה פתוחה עם אותם פרטי לקוח ותוכן, בלי להעתיק מצב טיפול קיים",
+        examples=["תשכפל את הפנייה של יוסי ל-15 בספטמבר"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("complaint_index", "int", True, "אינדקס הפנייה המקורית מהרשימה"),
+            ("customer_name", "str", True, "שם הלקוח של הפנייה, כפי שמופיע ברשימה — לאימות שזו אכן הפנייה הנכונה"),
+            ("new_date", "str", True, "התאריך החדש לשכפול, פורמט YYYY-MM-DD"),
+        ],
+        validate=_complaint_duplicate_validate, preview=_complaint_duplicate_preview, apply=_complaint_duplicate_apply,
+        needs_rebuild=False, destructive=False,
     ),
     "complaint_create": Action(
         id="complaint_create", label="פניות ציבור", section="complaints",
         description="לפתוח/לרשום פנייה חדשה שאינה קיימת עדיין — לא לשימוש על פנייה קיימת",
         examples=["תפתח פנייה ליוסי כהן, 054-1234567, מבקש לבטל מנוי", "תרשום תלונה חדשה על התור הארוך בקבלה"],
-        context=None, context_render=None,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("customer_name", "str", True, "שם הלקוח"),
-            ("customer_phone", "str", True, "מספר טלפון הלקוח"),
+            ("customer_phone", "str", False, "מספר טלפון הלקוח, אם ידוע"),
             ("customer_id", "str", False, "מספר לקוח או ת.ז, אם צוין"),
             ("details", "str", True, "תיאור הפנייה"),
             ("topic", 'enum(חד"כ|בריכה|אחר)', False, 'תחום הפנייה — ברירת מחדל "אחר"'),
+            ("date", "str", False, "תאריך הפנייה בפורמט YYYY-MM-DD — ברירת מחדל היום"),
+            ("logged_by", "str", False, 'מי רשם/ה את הפנייה — ברירת מחדל "קבלה"'),
+            ("assigned_to", "str", False, "למי הפנייה מועברת לטיפול כבר בפתיחה, אם ידוע"),
         ],
         validate=_complaint_create_validate, preview=_complaint_create_preview, apply=_complaint_create_apply,
         needs_rebuild=False, destructive=False,
@@ -2475,7 +2796,7 @@ ACTIONS = {
         id="complaint_color_rows", label="פניות ציבור", section="complaints",
         description="לצבוע פנייה אחת או כמה פניות ספציפיות מהחודש הנוכחי בצבע, לפי שיפוט חופשי (למשל מי שהועבר לגורם מסוים)",
         examples=["תצבע את הפנייה של דנה בכתום", "תסמן בירוק את הפנייה על הבריכה ואת זו על המקלחות"],
-        context=_ctx_complaints_current_month_full, context_render=_render_complaints_color_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("indices", "str", True, "אינדקסים של הפניות לצביעה מהרשימה, מופרדים בפסיק (למשל \"0,3,7\")"),
             ("color", f'enum({"|".join(complaint_colors.COLORS)})', True, "הצבע לצביעה"),
@@ -2494,7 +2815,7 @@ ACTIONS = {
             "תצבע את כל פניות הבריכה בכחול, כברירת מחדל מעכשיו",
             "תצבע את פניות חדר הכושר בירוק החודש",
         ],
-        context=None, context_render=None,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("field", f'enum({"|".join(COMPLAINT_COLOR_FIELDS)})', True, "השדה להתאמה"),
             ("op", "enum(contains|equals|not_empty)", True, "סוג ההתאמה — מכיל / שווה בדיוק / לא ריק"),
@@ -2515,7 +2836,7 @@ ACTIONS = {
         id="complaint_color_clear", label="פניות ציבור", section="complaints",
         description="להסיר צביעה מפנייה/פניות ספציפיות מהחודש הנוכחי, או לבטל כלל צביעה קיים",
         examples=["תוריד את הצבע מהפנייה של דנה", "תבטל את כלל הצביעה על הנהלת חשבונות"],
-        context=_ctx_complaint_color_clear, context_render=_render_complaint_color_clear_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("target", "enum(rows|rule)", True, "האם להסיר צבע מפניות ספציפיות (rows) או לבטל כלל קיים (rule)"),
             ("indices", "str", False, "אינדקסים של פניות להסרת צבע, מופרדים בפסיק — רק אם target=rows"),
@@ -2528,7 +2849,7 @@ ACTIONS = {
         id="roster_cell_set", label="משמרות קבלה", section="shifts",
         description="לשבץ עובד/ת למשמרת ביום ספציפי בטבלת המשמרות",
         examples=["תשבץ את דביר ליום שלישי למשמרת ערב", "איתי במשמרת מזנון ביום רביעי"],
-        context=_ctx_roster, context_render=_render_roster_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("worker_name", "str", True, "שם העובד/ת"),
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
@@ -2541,7 +2862,7 @@ ACTIONS = {
         id="roster_cell_clear", label="משמרות קבלה", section="shifts",
         description="להסיר שיבוץ קיים של עובד/ת ביום ספציפי",
         examples=["תמחק את המשמרת של נועם בשישי", "מנשה לא עובד/ת בשבת השבוע"],
-        context=_ctx_roster, context_render=_render_roster_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("worker_name", "str", True, "שם העובד/ת"),
             ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD"),
@@ -2558,8 +2879,11 @@ ACTIONS = {
             "הערה של עובד/ת מעורפלת מדי, יוחזר צורך בהבהרה במקום ניחוש."
         ),
         examples=["תשבץ אוטומטית את השבוע הבא", "תמלא את כל המשמרות הפתוחות השבוע", "תשלים את הטבלה של השבוע הזה"],
-        context=_ctx_roster, context_render=_render_roster_ctx,
-        fields=[("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD, בתוך השבוע לשיבוץ")],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD, בתוך השבוע לשיבוץ"),
+            ("answers", "str", False, 'הבהרות שהצוות נתן לשאלות קודמות מהכלי הזה, פורמט "שאלה|תשובה", זוגות מופרדים ב-;; — לא לציין בפעם הראשונה'),
+        ],
         validate=_roster_generate_week_validate, preview=_roster_generate_week_preview,
         apply=_roster_generate_week_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
@@ -2567,7 +2891,7 @@ ACTIONS = {
         id="roster_swap", label="משמרות קבלה", section="shifts",
         description="להחליף בין המשמרות של שני עובדים באותו יום",
         examples=["תחליף בין נתן לדביר ביום רביעי", "תחליף את המשמרות של איתי ומאיה בשבת"],
-        context=_ctx_roster, context_render=_render_roster_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("worker_a_name", "str", True, "שם העובד/ת הראשון/ה"),
             ("worker_b_name", "str", True, "שם העובד/ת השני/ה"),
@@ -2580,7 +2904,7 @@ ACTIONS = {
         id="roster_worker_note_set", label="משמרות קבלה", section="shifts",
         description="לעדכן את ההעדפות הקבועות (התמידיות, לא רק לשבוע אחד) של עובד/ת",
         examples=['תעדכן שאיתי לא יכול לפני 16:00 בגלל עבודה במשרד', 'תוסיף לדביר שהוא מעדיף משמרות בוקר'],
-        context=_ctx_roster, context_render=_render_roster_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("worker_name", "str", True, "שם העובד/ת"),
             ("notes", "str", True, "הטקסט המלא והמעודכן של ההעדפות הקבועות (מחליף את הקיים, לא מוסיף שורה)"),
@@ -2588,15 +2912,41 @@ ACTIONS = {
         validate=_roster_worker_note_set_validate, preview=_roster_worker_note_set_preview,
         apply=_roster_worker_note_set_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
+    "roster_weekly_note_set": Action(
+        id="roster_weekly_note_set", label="משמרות קבלה", section="shifts",
+        description='לעדכן את ההערה של עובד/ת לשבוע ספציפי בלבד (זמינות חד-פעמית לשבוע הזה) — שונה מהעדפות קבועות',
+        examples=['תוסיף לנתן הערה שהשבוע הוא לא יכול ביום שלישי', 'תעדכן שודים בשבוע הבא בחופש'],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("worker_name", "str", True, "שם העובד/ת"),
+            ("date", "str", True, "תאריך כלשהו בשבוע הרלוונטי, פורמט YYYY-MM-DD"),
+            ("notes", "str", True, "טקסט ההערה לשבוע זה (מחליף את הקיים לאותו שבוע, לא מוסיף שורה)"),
+        ],
+        validate=_roster_weekly_note_set_validate, preview=_roster_weekly_note_set_preview,
+        apply=_roster_weekly_note_set_apply, needs_rebuild=False, destructive=False, gated=False,
+    ),
+    "roster_week_clear": Action(
+        id="roster_week_clear", label="משמרות קבלה", section="shifts",
+        description="לנקות את כל השיבוצים בשבוע שלם בבת אחת (פעולה בלתי הפיכה)",
+        examples=["תנקה את כל השיבוצים של השבוע הבא, נתחיל מחדש"],
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
+        fields=[
+            ("date", "str", True, "תאריך כלשהו בשבוע לניקוי, פורמט YYYY-MM-DD"),
+            ("include_notes", "bool", False, "האם למחוק גם את הערות השבוע (ברירת מחדל: לא, רק שיבוצים)"),
+        ],
+        validate=_roster_week_clear_validate, preview=_roster_week_clear_preview,
+        apply=_roster_week_clear_apply, needs_rebuild=False, destructive=True,
+    ),
     "roster_rule_add": Action(
         id="roster_rule_add", label="משמרות קבלה", section="shifts",
         description=(
             "להוסיף כלל/הנחיה כללית חדשה לשיבוץ משמרות — מדיניות של המנהל/ת שלא שייכת לעובד/ת "
             "ספציפי/ת אחד/ת, כולל כללים בין שני עובדים (למשל \"לא לשבץ את דנה ומאיה יחד\"). "
-            "לא מתאים לבקשה על ההעדפות הקבועות של עובד/ת בודד/ת — לזה יש roster_worker_note_set."
+            "לא מתאים לבקשה על ההעדפות הקבועות של עובד/ת בודד/ת (למשל \"איתי מעדיף בקרים\") — "
+            "לזה יש כלי נפרד שמעדכן את הפרופיל הקבוע של אותו/ה עובד/ת."
         ),
         examples=['תוסיף הנחיה שלא לשבץ את דנה ומאיה יחד', 'תוסיף כלל שביום שישי צריך תמיד מישהו עם ניסיון'],
-        context=_ctx_roster, context_render=_render_roster_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("text", "str", True, "תוכן הכלל, משפט אחד")],
         validate=_roster_rule_add_validate, preview=_roster_rule_add_preview,
         apply=_roster_rule_add_apply, needs_rebuild=False, destructive=False, gated=False,
@@ -2605,7 +2955,7 @@ ACTIONS = {
         id="roster_rule_set", label="משמרות קבלה", section="shifts",
         description="לערוך כלל קיים מתוך רשימת ההנחיות הכלליות לשיבוץ משמרות",
         examples=['תעדכן את הכלל על דנה ומאיה שזה רק בימי שישי', 'תשנה את הכלל הראשון בהנחיות הכלליות'],
-        context=_ctx_roster_rules, context_render=_render_roster_rules_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[
             ("rule_index", "int", True, "האינדקס של הכלל לעריכה, מתוך הרשימה שהוצגה"),
             ("text", "str", True, "הטקסט המעודכן של הכלל"),
@@ -2617,7 +2967,7 @@ ACTIONS = {
         id="roster_rule_delete", label="משמרות קבלה", section="shifts",
         description="למחוק כלל קיים מתוך רשימת ההנחיות הכלליות לשיבוץ משמרות",
         examples=['תמחק את הכלל על דנה ומאיה, זה כבר לא רלוונטי', 'תוריד את הכלל הראשון בהנחיות הכלליות'],
-        context=_ctx_roster_rules, context_render=_render_roster_rules_ctx,
+        # context wiring removed 2026-08-25 (Phase 0) - dead, see agent_tools.context_for_action
         fields=[("rule_index", "int", True, "האינדקס של הכלל למחיקה, מתוך הרשימה שהוצגה")],
         validate=_roster_rule_delete_validate, preview=_roster_rule_delete_preview,
         apply=_roster_rule_delete_apply, needs_rebuild=False, destructive=True, gated=False,

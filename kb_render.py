@@ -41,6 +41,21 @@ def render_item(item):
     return f'* {item["text"]}'
 
 
+def strip_item_markers(rendered):
+    """render_item()'s output is formatted for the bot's own knowledge file
+    (a leading '* ' bullet marker, a trailing '.'), not for human-facing
+    prose in a staff-facing proposal card or the agent's own context.
+    Applied identically wherever render_item's output needs to read as a
+    sentence instead of a knowledge-file line — an identical transformation
+    can never turn a real change into a false no-op or vice versa, so this
+    is purely cosmetic, not a second source of truth. Handles tiered_price's
+    list-of-lines shape too (render_item returns a list for that kind)."""
+    if isinstance(rendered, list):
+        return [strip_item_markers(r) for r in rendered]
+    s = rendered[2:] if rendered.startswith("* ") else rendered
+    return s[:-1] if s.endswith(".") else s
+
+
 def render_topic(topic):
     lines = [topic["title"]]
     for section in topic["sections"]:
