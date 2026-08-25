@@ -17,8 +17,11 @@ run_tests.py's QA judge calls Gemini directly and is untouched.
 import json
 import logging
 import os
+import threading
+import time
 from types import SimpleNamespace
 
+import httpx
 # pyrefly: ignore [missing-import]
 from google import genai
 # pyrefly: ignore [missing-import]
@@ -76,9 +79,82 @@ PROVIDER_SPECS = {
         # ~1500/day figure that applies to current-gen models). Switched to
         # gemini-3.5-flash, current-gen, confirmed working on both the
         # original key and a brand-new-project key.
-        "model": "gemini-3.5-flash",
+        # 2026-08-25: gemini-3.5-flash -> gemini-3.6-flash. Measured, same
+        # key, same real L2 request (full system prompt + KB + BotReply
+        # schema), alternating samples to control for contention:
+        # 3.5-flash 11.18/10.23/10.96s vs 3.6-flash 3.58/3.97/3.20s — ~3x —
+        # and 3.5-flash additionally 503'd/504'd outright on several calls
+        # that day. L3's tool-calling path is faster on it too (1.70s for a
+        # get_roster round). gemini-3.5-flash-lite was tested and rejected:
+        # fastest on a one-fact question (1.88s) but 31.69s on a two-part one,
+        # and it put two different Friday closing times in a single member
+        # reply. gemini-3.7-flash 504'd on 4/4 attempts.
+        # NOTE: 3.6-flash rejects thinking_budget=0 with a 400 — it accepts
+        # thinking_level MINIMAL or LOW only. Every call site below therefore
+        # uses thinking_level; don't reintroduce a budget here.
+        "model": "gemini-3.6-flash",
     },
 }
+
+
+# --- failure handling ------------------------------------------------------
+# A 429 and a 5xx mean opposite things for a multi-key chain, and until
+# 2026-08-25 all three loops in this file treated them identically (a blanket
+# `except Exception: continue`). 429 is *this key's* quota, so the next key is
+# worth trying. 503/504 is the model being unavailable to everyone, and every
+# key here holds a key to the same model — falling through just pays the same
+# 30s timeout once per key before failing anyway (measured that day: 4 keys x
+# 30s ~= 2 minutes for a member to reach an error page).
+
+_KEY_COOLDOWN_SECONDS = 60
+_cooldown_until = {}
+_cooldown_lock = threading.Lock()
+
+
+def _status_code(exc):
+    """HTTP status off a provider SDK's exception, or None. google-genai puts
+    it on .code, the OpenAI SDK on .status_code; a client-side timeout has
+    neither."""
+    for attr in ("code", "status_code"):
+        value = getattr(exc, attr, None)
+        if isinstance(value, int):
+            return value
+    return None
+
+
+def _live_first(providers):
+    """`providers` reordered so any key currently cooling off from a 429 sorts
+    last, instead of every call restarting at a key that is known to be out of
+    quota. (Backend logs from 2026-08-24 15:37 onward show 1-2 wasted 429
+    round-trips before almost every answer — ~3.2s of one 9.86s agent turn.)
+
+    Never drops a provider: a cooling key is still tried once the ready ones
+    have failed, so a stale cooldown can't turn "all keys busy" into "no call
+    attempted at all"."""
+    now = time.monotonic()
+    with _cooldown_lock:
+        snapshot = dict(_cooldown_until)
+    ready = [p for p in providers if snapshot.get(p[0], 0.0) <= now]
+    cooling = [p for p in providers if snapshot.get(p[0], 0.0) > now]
+    return ready + cooling
+
+
+def _try_next_provider_after(name, exc):
+    """Records what a failure implies for the rest of the chain and returns
+    whether continuing to the next provider is worth the wait. See the block
+    comment above for why 429 and 5xx diverge here."""
+    status = _status_code(exc)
+    if status == 429:
+        with _cooldown_lock:
+            _cooldown_until[name] = time.monotonic() + _KEY_COOLDOWN_SECONDS
+        return True
+    if status is not None and status >= 500:
+        return False
+    if isinstance(exc, httpx.TimeoutException):
+        return False
+    # Anything else (a 400, or a malformed reply the caller rejected) is
+    # specific to this provider/model — keep the original fall-through.
+    return True
 
 
 def _build_client(spec, api_key):
@@ -162,12 +238,14 @@ def _call_gemini(client, spec, system_instruction, messages, response_schema):
             response_schema=response_schema,
             # 2026-08-24: this was the one Gemini call site left with
             # thinking on its (undocumented) default — one_shot_json and
-            # tool_chat both disable it outright, but this path answers real
-            # member questions, so a hard 0 risked quality on the rare
-            # multi-part question. MINIMAL keeps a little reasoning instead
-            # of cutting it entirely — Itay's call, needs his live A/B
-            # before trusting it (see handoff). thinking_budget=0 is the
-            # fallback if MINIMAL turns out not to move latency.
+            # tool_chat both turned it down, but this path answers real
+            # member questions, so cutting it entirely risked quality on the
+            # rare multi-part question. MINIMAL keeps a little reasoning.
+            # 2026-08-25 follow-up: measuring this properly showed the
+            # thinking level was never where L2's latency lived — the model
+            # pin was (see PROVIDER_SPECS). MINIMAL stays because it's also
+            # the lowest level gemini-3.6-flash accepts, but don't expect
+            # seconds from tuning it.
             thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
         ),
     )
@@ -180,7 +258,7 @@ def one_shot_json(providers, prompt):
     e.g. run_tests.py's QA judge. Returns the raw text of the first provider
     that answers; raises RuntimeError with all errors if none do."""
     errors = []
-    for name, spec, client in providers:
+    for name, spec, client in _live_first(providers):
         try:
             if spec["kind"] == "openai":
                 resp = client.chat.completions.create(
@@ -196,21 +274,25 @@ def one_shot_json(providers, prompt):
                 config=genai_types.GenerateContentConfig(
                     http_options=genai_types.HttpOptions(timeout=30000),
                     response_mime_type="application/json",
-                    # gemini-3.5-flash thinks by default; on a long enough
-                    # prompt (e.g. agent.py's clarify-continuation calls,
-                    # which carry the original request + question + answer)
-                    # invisible thinking tokens can eat enough of the output
-                    # budget that resp.text comes back mid-JSON with no
-                    # closing brace. Every one_shot_json caller wants a
-                    # short structured object, not reasoning — turn thinking
-                    # off outright rather than trimming prompts around it.
-                    thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
+                    # Gemini thinks by default; on a long enough prompt (e.g.
+                    # agent.py's clarify-continuation calls, which carry the
+                    # original request + question + answer) invisible thinking
+                    # tokens can eat enough of the output budget that
+                    # resp.text comes back mid-JSON with no closing brace.
+                    # Every one_shot_json caller wants a short structured
+                    # object, not reasoning — keep thinking as low as the
+                    # model allows rather than trimming prompts around it.
+                    # 2026-08-25: was thinking_budget=0, which the current
+                    # model (gemini-3.6-flash) rejects with a 400 — MINIMAL is
+                    # the lowest setting it accepts.
+                    thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
                 ),
             )
             return resp.text
         except Exception as e:
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
-            continue
+            if not _try_next_provider_after(name, e):
+                break
     raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
 
 
@@ -351,7 +433,7 @@ def tool_chat(providers, system_instruction, messages, tools):
     since a silent empty result here would look like "the agent chose to say
     nothing" rather than "every provider is down"."""
     errors = []
-    for name, spec, client in providers:
+    for name, spec, client in _live_first(providers):
         try:
             if spec["kind"] == "openai":
                 resp = client.chat.completions.create(
@@ -369,19 +451,21 @@ def tool_chat(providers, system_instruction, messages, tools):
                         system_instruction=system_instruction,
                         http_options=genai_types.HttpOptions(timeout=30000),
                         tools=_gemini_tools(tools),
-                        # Same truncation risk one_shot_json disables thinking
-                        # for (see that function's comment) — a tool-call
+                        # Same truncation risk one_shot_json keeps thinking
+                        # down for (see that function's comment) — a tool-call
                         # response is short and structured either way, so
                         # there's no reasoning payoff worth the output-budget
-                        # risk here either.
-                        thinking_config=genai_types.ThinkingConfig(thinking_budget=0),
+                        # risk here either. 2026-08-25: was thinking_budget=0,
+                        # rejected with a 400 by gemini-3.6-flash.
+                        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
                     ),
                 )
                 parsed = _parse_gemini_tool_response(resp, name)
             return {"provider": name, **parsed}
         except Exception as e:
             errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
-            continue
+            if not _try_next_provider_after(name, e):
+                break
     raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
 
 
@@ -424,7 +508,7 @@ class FallbackChatSession:
         # full-latency calls before a turn resolves. grep "L2 provider" on
         # the backend log to see which key actually answered, and how many
         # were tried first.
-        for name, spec, client in self._providers:
+        for name, spec, client in _live_first(self._providers):
             try:
                 if spec["kind"] == "openai":
                     raw = _call_openai_compatible(client, spec, self._system_instruction, self._messages)
@@ -439,7 +523,8 @@ class FallbackChatSession:
                 return SimpleNamespace(text=raw)
             except Exception as e:
                 errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
-                continue
+                if not _try_next_provider_after(name, e):
+                    break
 
         # Don't record the failed user turn's reply — next send_message() will just retry all providers again.
         logger.error(f"L2: all providers failed — {' | '.join(errors)}")

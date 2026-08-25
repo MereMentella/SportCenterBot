@@ -13,6 +13,7 @@ import datetime
 import logging
 import os
 import sys
+import threading
 import time
 import uuid
 
@@ -47,6 +48,15 @@ SYNC_INTERVAL_SECONDS = 300  # matches telegram_bot.py
 
 model = None
 sessions = {}
+# /ask and /reset are sync routes (see ask()'s comment), so Starlette runs
+# them on worker threads and two members can be mid-request at once. This
+# guards the dict itself — creating/replacing an entry, and iterating it in
+# rebuild_model() while a request is adding one. It deliberately does NOT
+# cover the LLM call: holding it across a 3-10s turn would re-serialize
+# exactly what moving off the event loop was meant to unblock. Per-session
+# serialization isn't needed — one member is one session, and their own turns
+# are already sequential.
+_SESSIONS_LOCK = threading.Lock()
 
 
 def initialize_gemini():
@@ -80,8 +90,10 @@ def rebuild_model():
     global model
     new_model = bot_core.build_model()
     model = new_model
+    with _SESSIONS_LOCK:
+        active = list(sessions.values())  # snapshot: /ask may add one mid-loop
     refreshed = 0
-    for session in sessions.values():
+    for session in active:
         session.update_system_instruction(model.system_instruction)
         refreshed += 1
     logger.info(f"Model rebuilt. {refreshed} active session(s) updated with new knowledge.")
@@ -151,17 +163,24 @@ class AskResponse(BaseModel):
 
 
 @app.post("/ask", response_model=AskResponse)
-async def ask(req: AskRequest):
+def ask(req: AskRequest):
+    # Deliberately sync (`def`, not `async def`): chat.send_message() is a
+    # blocking call that waits on the model for seconds, and under `async def`
+    # it blocked the whole event loop for that entire time — every other
+    # request on the server, not just this member's. Starlette runs a sync
+    # route on a worker thread instead. Same reasoning and same fix as
+    # /api/agent got on 2026-08-20; this route was missed then and only
+    # caught on 2026-08-25 while measuring L2 latency.
     if not req.message or not req.message.strip():
         raise HTTPException(status_code=400, detail="message must not be empty")
 
     session_id = req.session_id or str(uuid.uuid4())
 
-    if session_id not in sessions:
-        sessions[session_id] = model.start_chat()
-        logger.info(f"Session created for {session_id}")
-
-    chat = sessions[session_id]
+    with _SESSIONS_LOCK:
+        if session_id not in sessions:
+            sessions[session_id] = model.start_chat()
+            logger.info(f"Session created for {session_id}")
+        chat = sessions[session_id]
 
     try:
         response = chat.send_message(bot_core.date_context_prefix(req.message))
@@ -204,9 +223,10 @@ async def ask(req: AskRequest):
 
 
 @app.post("/reset", response_model=AskResponse)
-async def reset(req: AskRequest):
+def reset(req: AskRequest):
     session_id = req.session_id or str(uuid.uuid4())
-    sessions[session_id] = model.start_chat()
+    with _SESSIONS_LOCK:
+        sessions[session_id] = model.start_chat()
     logger.info(f"Session reset for {session_id}")
     return AskResponse(reply="", session_id=session_id, resolved=True, is_complaint=False, category="אחר")
 
@@ -444,7 +464,12 @@ class RosterGenerateRequest(BaseModel):
 
 
 @app.post("/api/roster/week/{sunday}/generate")
-async def generate_roster_week(sunday: str, req: RosterGenerateRequest):
+def generate_roster_week(sunday: str, req: RosterGenerateRequest):
+    # Sync for the same reason as /ask above — roster_parse.parse_week() sends
+    # a real (blocking) Gemini call, so under `async def` the dashboard's
+    # auto-fill button froze the entire backend for its duration. Found by
+    # checking for siblings of the /ask bug rather than waiting for it to be
+    # reported separately.
     roster = roster_render.load_roster()
     if roster is None:
         raise HTTPException(status_code=404, detail="No roster created yet")
