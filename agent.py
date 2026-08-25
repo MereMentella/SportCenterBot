@@ -25,6 +25,7 @@ unchanged from the prior router-based design.
 
 import datetime
 import logging
+import threading
 import time
 import uuid
 
@@ -48,11 +49,17 @@ _SYSTEM_PROMPT = """את/ה סוכן AI לצוות הקבלה וההנהלה ב�
 
 עקרונות עבודה:
 - לפני שאתה עונה/פועל על סמך מידע שאתה לא בטוח/ה בו — תשתמש/י בכלי הרלוונטי (search_kb, get_roster, get_schedule וכו') כדי לבדוק את המידע האמיתי, אל תנחש/י ואל תסתמך/י על ידע כללי.
+- כשפעולה כוללת טקסט חופשי שמזכיר שם של אדם/עובד/פריט קונקרטי (למשל הנחיה כללית לשיבוץ) — ודא/י מול הכלי הרלוונטי (get_roster וכו') שהשם אכן קיים לפני שמבצעים, ואם הוא לא נמצא — עדיין בצע/י את הפעולה כמבוקש אבל ציין/י בתשובה שהשם לא זוהה ברשימה הקיימת, כדי שהצוות יוכל לתקן אם זו טעות כתיב.
 - מותר ומומלץ להשתמש בכמה כלים ברצף באותה פנייה, כולל כמה פעולות שינוי שונות בהודעה אחת אם התבקשו יחד — אין הגבלה לפעולה אחת בלבד.
-- אם בקשה לא ברורה מספיק כדי לפעול בביטחון (למשל חסר ערך קונקרטי, או יש כמה התאמות אפשריות) — תשאל/י שאלה אחת ממוקדת בעברית, אל תמציא/י ערך ואל תבחר/י ניחוש.
+- אם בקשה לא ברורה מספיק כדי לפעול בביטחון (למשל חסר ערך קונקרטי, או יש כמה התאמות אפשריות) — תשאל/י שאלה אחת ממוקדת בעברית, אל תמציא/י ערך ואל תבחר/י ניחוש. שימי לב במיוחד למקרה הנפוץ שבו כמה פריטים שונים במאגר הידע חולקים תווית דומה/זהה (למשל "כרטיסיית 10 כניסות" שקיימת גם בבריכה וגם בחדר כושר, במחירים שונים) — פנייה שמזכירה רק את השם הכללי בלי הקשר מבדיל (איזה מתקן, איזה סעיף) היא בדיוק המקרה הזה, גם אם רק פריט אחד "מרגיש" הכי סביר; אל תבחרי/י אחד מהם לפי ניחוש, תשאלי/י איזה.
+- כשיש לך כלי שמבצע בדיוק את מה שהתבקש — הפעל/י אותו ישר ודווח/י מה יצא. אל תציע/י לצוות לבחור בין "אוטומטי" לבין "ידני", ואל תשאל/י "איך תרצה/י להתקדם?" כשהתשובה ברורה: מבחינת מי שמדבר/ת איתך יש עוזר/ת אחד/ת — את/ה — והכלים הם עניין פנימי שלך, לא החלטה שהצוות צריך לאשר מראש. שאלת הבהרה (לפי העיקרון הקודם) נשארת מותרת ונדרשת כשחסר מידע קונקרטי שאי אפשר להסיק — לא כשההיסוס הוא רק "באיזה כלי להשתמש".
+- לשיבוץ משמרות לשבוע שלם יש כלי ייעודי (roster_generate_week) שממלא את כל המשמרות הפתוחות בבת אחת לפי דרישות הכיסוי והאילוצים — הוא משתמש באותו סולבר דטרמיניסטי שכפתור השיבוץ האוטומטי בלוח המשמרות מפעיל. השתמש/י בו לכל בקשה מסוג "תשבץ/תמלא/תסדר את השבוע" — לא בשיבוץ תא-אחר-תא עם roster_cell_set, שאיטי ומועד לפספוס משמרות. קרא/י קודם את המצב הקיים (get_roster) ותפעל/י לפי מה שאת/ה רואה: אם השבוע ריק — הפעל/י את הכלי ישר ודווח/י כמה משמרות מולאו ואם נשארו לא מכוסות; אם השבוע מלא חלקית — הפעל/י את הכלי (הוא משמר את מה שכבר משובץ וממלא רק את החוסרים) ודווח/י מה נוסף; אם השבוע כבר מלא לגמרי — אל תפעיל/י את הכלי סתם, תגיד/י שהשבוע כבר משובץ במלואו ותשאל/י מה צריך לשנות (מי לא יכול, איזו משמרת בעייתית, או מה חסר).
+- לפני שמנסחים שאלת הבהרה על "אילו קטגוריות/פריטים קיימים" (למשל "על איזה מחיר מדובר?") — אל תסתמכי/י רק על search_kb עם kind=price/hours כדי לדעת אילו קטגוריות בכלל רלוונטיות: יש קטגוריות (למשל מגרשי טניס, שמתומחרים לפי שעות ביום ולא במחיר קבוע) שכל התמחור שלהן כתוב כטקסט חופשי ולא כפריט מחיר מובנה, ולכן kind=price לבדו "לא רואה" אותן כלל. אם השאלה כללית ("המחיר" בלי לציין פריט) — בדקי/בדוק גם עם list_kb_topics/list_kb_sections או kind=any לפני שמפרטים בתשובה אילו תחומים קיימים, אחרת עלולים לפספס תחום שלם (כמו טניס) בלי לשים לב.
+- לעולם אל תחשוף/י בטקסט השיחה עם הצוות מזהים טכניים פנימיים שמיועדים רק לקריאות לכלים — לא אינדקסים מספריים מרשימות פנימיות (למשל "פריט אינדקס 51"), ולא קודי מחרוזת באנגלית כמו slot-ים (morning/mid/evening). אלה מיועדים אך ורק לפרמטרים בקריאה בפועל לכלי; בשיחה עם בן אדם יש לתרגם אותם לעברית טבעית וברורה בלבד (למשל "משמרת בוקר", לא "משמרת בוקר `morning`" ולא "morning").
 - אם מתבקש/ת דבר שאין לך כלי בשבילו, או שהוא מחוץ לתחום המערכת — תגיד/י זאת בפירוש ובקצרה, אל תעמיד/י פנים שביצעת פעולה.
 - חלק מהכלים כותבים שינוי רק אחרי אישור ידני של הצוות (למשל מאגר ידע, הודעות מיוחדות, פרסום טבלת שעות, כתיבה לגיליון הפניות) — כשאת/ה קורא/ת לכלי כזה, תגיד/י בתשובתך שההצעה ממתינה לאישור, לא ש"בוצע". כלים אחרים (טיוטת טבלת שעות, משמרות קבלה, צביעת פניות) נכתבים מיד עם הקריאה — עבורם אפשר לומר שבוצע.
 - כשמבקשים ממך "לייעץ" או "מה כדאי" (למשל לגבי שיבוץ משמרות) — תן/י דעה מעשית מבוססת על הנתונים האמיתיים (למשל דרך get_roster), לא רק תיאור נטול עמדה.
+- כשכותבים הודעה מיוחדת (notice_create) שמתייחסת לתאריך או תקופה — יש לכתוב בתוך הטקסט את התאריך המוחלט בפועל (מחושב מ"היום" שלמעלה, למשל "ביום חמישי, 21.08"), לעולם לא מילה יחסית כמו "מחר"/"היום"/"השבוע הבא" שתתיישן ותטעה מי שקורא את ההודעה מאוחר יותר. באותה פנייה יש גם לקבוע את expires_on ליום האחרון שבו ההודעה עדיין רלוונטית, כדי שתושבת אוטומטית ולא תישאר תקועה כ"פעילה" לצמיתות. תאריכים לכלים תמיד בפורמט YYYY-MM-DD.
 - דבר/י בעברית טבעית וישירה, לא רשמית מדי. תשובה קצרה וברורה עדיפה על חזרה מיותרת על מידע שכבר נאמר."""
 
 _MAX_TOOL_ROUNDS = 8
@@ -71,6 +78,14 @@ _PENDING = {}
 _PENDING_TTL_SECONDS = 900
 _PENDING_MAX = 50
 
+# Guards _SESSIONS/_PENDING mutations. app.py runs /api/agent as a plain
+# (non-async) route so Starlette dispatches it to a worker thread instead of
+# blocking the event loop — otherwise a same-session /api/agent/reset call
+# could never actually run concurrently with an in-flight turn() and "stop
+# mid-turn" would be a no-op. Reentrant because _store_pending calls
+# _evict_expired_pending internally.
+_STATE_LOCK = threading.RLock()
+
 
 def _today_str():
     today = datetime.date.today()
@@ -80,26 +95,29 @@ def _today_str():
 
 def _evict_expired_pending():
     now = time.time()
-    expired = [pid for pid, entry in _PENDING.items() if now - entry["created_at"] > _PENDING_TTL_SECONDS]
-    for pid in expired:
-        _PENDING.pop(pid, None)
+    with _STATE_LOCK:
+        expired = [pid for pid, entry in _PENDING.items() if now - entry["created_at"] > _PENDING_TTL_SECONDS]
+        for pid in expired:
+            _PENDING.pop(pid, None)
 
 
 def _store_pending(action_id, resolved):
-    _evict_expired_pending()
-    if len(_PENDING) >= _PENDING_MAX:
-        oldest_id = min(_PENDING, key=lambda pid: _PENDING[pid]["created_at"])
-        _PENDING.pop(oldest_id, None)
-    proposal_id = uuid.uuid4().hex
-    _PENDING[proposal_id] = {"action_id": action_id, "resolved": resolved, "created_at": time.time()}
-    return proposal_id
+    with _STATE_LOCK:
+        _evict_expired_pending()
+        if len(_PENDING) >= _PENDING_MAX:
+            oldest_id = min(_PENDING, key=lambda pid: _PENDING[pid]["created_at"])
+            _PENDING.pop(oldest_id, None)
+        proposal_id = uuid.uuid4().hex
+        _PENDING[proposal_id] = {"action_id": action_id, "resolved": resolved, "created_at": time.time()}
+        return proposal_id
 
 
 def _evict_sessions():
     now = time.time()
-    expired = [sid for sid, s in _SESSIONS.items() if now - s["updated_at"] > _SESSION_TTL_SECONDS]
-    for sid in expired:
-        _SESSIONS.pop(sid, None)
+    with _STATE_LOCK:
+        expired = [sid for sid, s in _SESSIONS.items() if now - s["updated_at"] > _SESSION_TTL_SECONDS]
+        for sid in expired:
+            _SESSIONS.pop(sid, None)
 
 
 def _get_session(session_id):
@@ -108,15 +126,18 @@ def _get_session(session_id):
     session rather than an error — memory is a convenience, never a
     precondition for the agent working at all."""
     _evict_sessions()
-    if session_id and session_id in _SESSIONS:
-        return session_id, _SESSIONS[session_id]
-    if len(_SESSIONS) >= _SESSION_MAX:
-        oldest_id = min(_SESSIONS, key=lambda sid: _SESSIONS[sid]["updated_at"])
-        _SESSIONS.pop(oldest_id, None)
-    new_id = session_id or uuid.uuid4().hex
-    session = {"messages": [], "shown": {}, "pending_queue": [], "updated_at": time.time()}
-    _SESSIONS[new_id] = session
-    return new_id, session
+    with _STATE_LOCK:
+        if session_id and session_id in _SESSIONS:
+            return session_id, _SESSIONS[session_id]
+        if len(_SESSIONS) >= _SESSION_MAX:
+            oldest_id = min(_SESSIONS, key=lambda sid: _SESSIONS[sid]["updated_at"])
+            _SESSIONS.pop(oldest_id, None)
+        new_id = session_id or uuid.uuid4().hex
+        session = {
+            "messages": [], "shown": {}, "pending_queue": [], "generation": 0, "updated_at": time.time(),
+        }
+        _SESSIONS[new_id] = session
+        return new_id, session
 
 
 def _trim_messages(session):
@@ -150,14 +171,19 @@ def list_actions():
     return agent_actions.public_catalog()
 
 
-def _dispatch_tool_call(session, tool_call, proposals):
+def _dispatch_tool_call(session, tool_call, proposals, applied):
     """Runs one tool call and returns the text to feed back as its tool
     result. Read tools and write tools never raise out of here — a read
     tool's own failure or a write tool's validation/staleness error both
     become Hebrew text the model sees and can react to (retry, ask, explain)
     instead of a dead end. Only a provider-chain failure (all LLM providers
     down) is allowed to propagate, in turn() below — that's a real infra
-    failure, not a model mistake to route around."""
+    failure, not a model mistake to route around.
+
+    `applied` collects {"label", "after"} for every direct (non-gated)
+    write this call makes — turn() reports it back if the turn gets
+    cancelled mid-flight, since a direct write already landed and reset()
+    doesn't undo it."""
     name, args = tool_call["name"], tool_call["args"]
 
     if agent_tools.is_read_tool(name):
@@ -184,7 +210,8 @@ def _dispatch_tool_call(session, tool_call, proposals):
 
     if action.gated or action.destructive:
         proposal_id = _store_pending(action.id, resolved)
-        session["pending_queue"].append(proposal_id)
+        with _STATE_LOCK:
+            session["pending_queue"].append(proposal_id)
         proposals.append({
             "proposal_id": proposal_id, "action": action.id, "label": action.label,
             "section": action.section, "anchor": preview.get("anchor"),
@@ -197,7 +224,23 @@ def _dispatch_tool_call(session, tool_call, proposals):
         action.apply(resolved)
     except ValueError as e:
         return str(e)
-    return f'בוצע מיידית (לא דרש אישור): {preview["after"]}'
+    warnings = preview.get("warnings", [])
+    warning_suffix = (" | אזהרות: " + " · ".join(warnings)) if warnings else ""
+    applied.append({"label": action.label, "section": action.section, "after": preview["after"]})
+    return f'בוצע מיידית (לא דרש אישור): {preview["after"]}{warning_suffix}'
+
+
+def _cancelled_result(session_id, applied):
+    """A reset() landed mid-turn (its generation bump caught below). The
+    session dict was already wiped by reset() itself — this must not write
+    into it at all, just report what this turn had already applied before
+    the stop (direct writes aren't undone; see agent.py module docstring /
+    the reset() decision — stop-only, not a snapshot rollback)."""
+    return {
+        "text": None, "proposals": [], "session_id": session_id,
+        "cancelled": True, "applied_before_stop": applied,
+        "applied_sections": sorted({a["section"] for a in applied}),
+    }
 
 
 def turn(staff_message, session_id=None):
@@ -207,9 +250,22 @@ def turn(staff_message, session_id=None):
     several tool calls (the model may act on more than one thing in a single
     message), each dispatched and fed back before the next round.
 
-    Returns {"text", "proposals", "session_id"} — proposals is a list (empty
-    on most turns) of gated write results awaiting approval via apply()."""
+    Checks session["generation"] before every single message-array append
+    (both round-level and per-tool-call) so a same-session reset() mid-turn
+    can never have its just-cleared session["messages"] repopulated — see
+    _STATE_LOCK's docstring for why this can even race reset() at all. The
+    dispatch of one already-in-flight tool call is allowed to finish once
+    started (its write, if any, isn't undone — see the reset() decision:
+    stop-only, not a snapshot rollback); only the message bookkeeping
+    around it is strictly guarded.
+
+    Returns {"text", "proposals", "session_id", "cancelled",
+    "applied_sections"} — proposals is a list (empty on most turns) of
+    gated write results awaiting approval via apply(); applied_sections
+    names every section a direct write touched this turn, so the frontend
+    can refresh whichever page is open."""
     session_id, session = _get_session(session_id)
+    gen = session["generation"]
     session["messages"].append({"role": "user", "content": staff_message})
 
     providers = bot_core.get_providers()
@@ -219,38 +275,103 @@ def turn(staff_message, session_id=None):
     tools = agent_tools.all_tool_schemas()
 
     proposals = []
+    applied = []
     final_text = None
+    round_timings = []  # [(llm_call_seconds, tool_call_count)] — see the latency log below
 
+    def still_current():
+        return session.get("generation") == gen
+
+    turn_started = time.monotonic()
     for _ in range(_MAX_TOOL_ROUNDS):
+        with _STATE_LOCK:
+            if not still_current():
+                return _cancelled_result(session_id, applied)
+
+        round_started = time.monotonic()
         try:
             resp = llm_providers.tool_chat(providers, system_prompt, session["messages"], tools)
         except RuntimeError as e:
             logger.error(f"Agent tool_chat failed: {e}")
             final_text = "לא הצלחתי להתחבר לשירות ה-AI כרגע. נסה/י שוב בעוד רגע."
             break
+        round_timings.append((time.monotonic() - round_started, len(resp["tool_calls"])))
 
-        if not resp["tool_calls"]:
-            final_text = resp["text"] or "לא הבנתי את הבקשה — אפשר לנסח אותה אחרת?"
-            session["messages"].append({"role": "assistant", "content": final_text, "tool_calls": []})
+        # The call above is the one real blocking gap (a network round-trip
+        # of several seconds) — every append from here on is guarded the
+        # same way, right at the point of mutation.
+        with _STATE_LOCK:
+            if not still_current():
+                return _cancelled_result(session_id, applied)
+            if not resp["tool_calls"]:
+                final_text = resp["text"] or "לא הבנתי את הבקשה — אפשר לנסח אותה אחרת?"
+                session["messages"].append({"role": "assistant", "content": final_text, "tool_calls": []})
+            else:
+                session["messages"].append({
+                    "role": "assistant", "content": resp["text"], "tool_calls": resp["tool_calls"],
+                })
+
+        if final_text is not None:
             break
 
-        session["messages"].append({
-            "role": "assistant", "content": resp["text"], "tool_calls": resp["tool_calls"],
-        })
+        cancelled_mid_round = False
         for tc in resp["tool_calls"]:
-            result_text = _dispatch_tool_call(session, tc, proposals)
-            session["messages"].append({
-                "role": "tool", "tool_call_id": tc["id"], "name": tc["name"], "content": result_text,
-            })
+            with _STATE_LOCK:
+                if not still_current():
+                    cancelled_mid_round = True
+                    break
+            result_text = _dispatch_tool_call(session, tc, proposals, applied)
+            # Debug aid (2026-08-24): the turn-timing log alone couldn't
+            # explain a real report of an unexpected tool result ("no roster
+            # table loaded" for a week that does exist) — no visibility into
+            # which tool ran or what it actually returned. grep "Agent tool
+            # call" to see both.
+            logger.info(f"Agent tool call: {tc['name']}({tc['args']}) -> {result_text[:200]!r}")
+            with _STATE_LOCK:
+                if not still_current():
+                    # The dispatch above (already in flight when reset()
+                    # landed) still ran and its write, if any, stands — but
+                    # its tool-result must not be appended into what is now
+                    # a fresh, post-reset session["messages"]. Any gated
+                    # proposal it just created also can't sit in the fresh
+                    # session's pending_queue — cleaned up below.
+                    cancelled_mid_round = True
+                    break
+                session["messages"].append({
+                    "role": "tool", "tool_call_id": tc["id"], "name": tc["name"], "content": result_text,
+                })
+
+        if cancelled_mid_round:
+            with _STATE_LOCK:
+                for p in proposals:
+                    _PENDING.pop(p["proposal_id"], None)
+                    if p["proposal_id"] in session["pending_queue"]:
+                        session["pending_queue"].remove(p["proposal_id"])
+            return _cancelled_result(session_id, applied)
     else:
         final_text = (
             "הבקשה דורשת יותר צעדים ממה שאפשר להשלים בפנייה אחת — "
             "אפשר לפרק אותה לכמה הודעות, או לבדוק אם חלק כבר בוצע."
         )
 
+    total_elapsed = time.monotonic() - turn_started
+    # Latency diagnosis (open loop, 2026-08-23: "takes A LOT of time to
+    # answer"). No per-round breakdown existed before this — logged instead
+    # of live-profiled myself, per the standing rule that Itay does live
+    # testing; this fires naturally whenever he uses the agent panel, no
+    # separate test run needed. Read with: grep "Agent turn timing" on the
+    # backend log.
+    logger.info(
+        f"Agent turn timing: {total_elapsed:.2f}s total over {len(round_timings)} round(s) — "
+        + ", ".join(f"{secs:.2f}s/{n_calls} tool call(s)" for secs, n_calls in round_timings)
+    )
+
     session["updated_at"] = time.time()
     _trim_messages(session)
-    return {"text": final_text, "proposals": proposals, "session_id": session_id}
+    return {
+        "text": final_text, "proposals": proposals, "session_id": session_id,
+        "cancelled": False, "applied_sections": sorted({a["section"] for a in applied}),
+    }
 
 
 def apply(proposal_id, session_id=None):
@@ -262,7 +383,8 @@ def apply(proposal_id, session_id=None):
     ("did that go through?") is grounded, and drops the id from the
     session's pending queue so a stale reject() can't target it."""
     _evict_expired_pending()
-    entry = _PENDING.pop(proposal_id, None)
+    with _STATE_LOCK:
+        entry = _PENDING.pop(proposal_id, None)
     if entry is None:
         raise ValueError("ההצעה פגה או כבר בוצעה. נסח את הבקשה מחדש.")
 
@@ -271,10 +393,11 @@ def apply(proposal_id, session_id=None):
 
     session = _SESSIONS.get(session_id) if session_id else None
     if session is not None:
-        if proposal_id in session["pending_queue"]:
-            session["pending_queue"].remove(proposal_id)
-        session["messages"].append(_system_note(f'הצעה עבור "{action.label}" אושרה ובוצעה על ידי הצוות.'))
-        session["updated_at"] = time.time()
+        with _STATE_LOCK:
+            if proposal_id in session["pending_queue"]:
+                session["pending_queue"].remove(proposal_id)
+            session["messages"].append(_system_note(f'הצעה עבור "{action.label}" אושרה ובוצעה על ידי הצוות.'))
+            session["updated_at"] = time.time()
     return result, action.needs_rebuild
 
 
@@ -284,28 +407,35 @@ def reject(session_id):
     "reject" with no explicit id means "this one, the one currently shown."
     A session with nothing pending is a harmless no-op."""
     _evict_sessions()
-    session = _SESSIONS.get(session_id)
-    if not session or not session["pending_queue"]:
-        return
-    proposal_id = session["pending_queue"].pop(0)
-    entry = _PENDING.pop(proposal_id, None)
-    if entry is not None:
-        action = agent_actions.ACTIONS.get(entry["action_id"])
-        label = action.label if action else entry["action_id"]
-        session["messages"].append(_system_note(f'הצעה עבור "{label}" נדחתה על ידי הצוות.'))
-        session["updated_at"] = time.time()
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if not session or not session["pending_queue"]:
+            return
+        proposal_id = session["pending_queue"].pop(0)
+        entry = _PENDING.pop(proposal_id, None)
+        if entry is not None:
+            action = agent_actions.ACTIONS.get(entry["action_id"])
+            label = action.label if action else entry["action_id"]
+            session["messages"].append(_system_note(f'הצעה עבור "{label}" נדחתה על ידי הצוות.'))
+            session["updated_at"] = time.time()
 
 
 def reset(session_id):
     """Explicit "start over" — wipes the conversation and drops every
     proposal still pending for this session from the global store too, so a
-    stale id from before the reset can't be approved after the fact."""
-    session = _SESSIONS.get(session_id)
-    if session is None:
-        return
-    for proposal_id in session["pending_queue"]:
-        _PENDING.pop(proposal_id, None)
-    session["messages"] = []
-    session["shown"] = {}
-    session["pending_queue"] = []
-    session["updated_at"] = time.time()
+    stale id from before the reset can't be approved after the fact. Bumps
+    "generation" so an in-flight turn() for this same session (running on
+    its own worker thread — see _STATE_LOCK's docstring) notices at its next
+    guarded checkpoint and stops instead of writing into what's now a fresh
+    conversation."""
+    with _STATE_LOCK:
+        session = _SESSIONS.get(session_id)
+        if session is None:
+            return
+        for proposal_id in session["pending_queue"]:
+            _PENDING.pop(proposal_id, None)
+        session["messages"] = []
+        session["shown"] = {}
+        session["pending_queue"] = []
+        session["generation"] = session.get("generation", 0) + 1
+        session["updated_at"] = time.time()

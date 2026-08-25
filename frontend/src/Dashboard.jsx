@@ -44,6 +44,15 @@ export default function Dashboard() {
     setDataVersion((v) => v + 1)
   }
 
+  // Direct (non-gated) agent writes apply instantly with no approval step,
+  // so unlike handleApplied above this never jumps tabs — only refreshes
+  // when a touched section is the one already open, otherwise a background
+  // roster/schedule/color edit would yank the staff member's screen away
+  // from whatever they were actually looking at.
+  function handleAgentApplied(sections) {
+    if (sections?.includes(activeSection)) setDataVersion((v) => v + 1)
+  }
+
   return (
     <PendingProposalProvider sessionId={agentSessionId} onApplied={handleApplied}>
       <div
@@ -59,6 +68,7 @@ export default function Dashboard() {
             onJumpToSection={setActiveSection}
             sessionId={agentSessionId}
             onSessionId={setAgentSessionId}
+            onAgentApplied={handleAgentApplied}
           />
           <div className="flex-1 overflow-y-auto ps-4 pe-8 pb-10 pt-7">
             <div

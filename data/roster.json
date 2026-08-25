@@ -35,13 +35,13 @@
       "id": "w_dvir",
       "name": "דביר",
       "active": true,
-      "general_notes": "לא עובד כרגע בכלל"
+      "general_notes": "לא עובד כרגע בכלל עד הודעה חדשה"
     },
     {
       "id": "w_noya",
       "name": "נויה",
       "active": true,
-      "general_notes": "יכולה בדיוק כמו איתי"
+      "general_notes": "לא עובדת בסופש"
     },
     {
       "id": "w_yuval",
@@ -159,6 +159,10 @@
       }
     ],
     "5": [
+      {
+        "slot": "morning",
+        "count": 1
+      },
       {
         "slot": "mid",
         "count": 1
@@ -361,7 +365,85 @@
       "weekly_notes": {
         "w_natan": ""
       },
-      "assignments": {},
+      "assignments": {
+        "w_natan": {
+          "2026-08-16": {
+            "slot": "morning"
+          },
+          "2026-08-17": {
+            "slot": "morning"
+          },
+          "2026-08-18": {
+            "slot": "morning"
+          },
+          "2026-08-19": {
+            "slot": "morning"
+          },
+          "2026-08-20": {
+            "slot": "morning"
+          }
+        },
+        "w_vadim": {
+          "2026-08-20": {
+            "slot": "evening"
+          }
+        },
+        "w_menashe": {
+          "2026-08-19": {
+            "slot": "mid"
+          }
+        },
+        "w_ariel": {
+          "2026-08-18": {
+            "slot": "mid"
+          }
+        },
+        "w_andrea": {
+          "2026-08-17": {
+            "slot": "mid"
+          },
+          "2026-08-22": {
+            "slot": "mid"
+          }
+        },
+        "w_dvir": {},
+        "w_noya": {
+          "2026-08-20": {
+            "slot": "mid"
+          }
+        },
+        "w_yuval": {
+          "2026-08-21": {
+            "slot": "morning"
+          }
+        },
+        "w_noam": {
+          "2026-08-19": {
+            "slot": "evening"
+          }
+        },
+        "w_alon": {
+          "2026-08-16": {
+            "slot": "mid"
+          },
+          "2026-08-21": {
+            "slot": "mid"
+          }
+        },
+        "w_maya": {
+          "2026-08-18": {
+            "slot": "evening"
+          }
+        },
+        "w_itay": {
+          "2026-08-16": {
+            "slot": "evening"
+          },
+          "2026-08-17": {
+            "slot": "evening"
+          }
+        }
+      },
       "solver_notes": [],
       "unfilled": [],
       "conflicts": []
@@ -371,10 +453,181 @@
       "weekly_notes": {
         "w_vadim": ""
       },
-      "assignments": {},
+      "assignments": {
+        "w_natan": {
+          "2026-08-24": {
+            "slot": "morning"
+          },
+          "2026-08-25": {
+            "slot": "morning"
+          },
+          "2026-08-27": {
+            "slot": "morning"
+          },
+          "2026-08-23": {
+            "slot": "morning"
+          },
+          "2026-08-26": {
+            "slot": "morning"
+          }
+        },
+        "w_vadim": {
+          "2026-08-28": {
+            "slot": "morning"
+          }
+        },
+        "w_menashe": {
+          "2026-08-26": {
+            "slot": "mid"
+          }
+        },
+        "w_ariel": {
+          "2026-08-24": {
+            "slot": "mid"
+          }
+        },
+        "w_andrea": {
+          "2026-08-23": {
+            "slot": "evening"
+          }
+        },
+        "w_dvir": {},
+        "w_noya": {
+          "2026-08-26": {
+            "slot": "evening"
+          },
+          "2026-08-24": {
+            "slot": "evening"
+          },
+          "2026-08-27": {
+            "slot": "evening"
+          }
+        },
+        "w_yuval": {
+          "2026-08-28": {
+            "slot": "mid"
+          }
+        },
+        "w_noam": {
+          "2026-08-27": {
+            "slot": "mid"
+          }
+        },
+        "w_alon": {
+          "2026-08-23": {
+            "slot": "mid"
+          },
+          "2026-08-29": {
+            "slot": "mid"
+          }
+        },
+        "w_maya": {
+          "2026-08-25": {
+            "slot": "mid"
+          }
+        },
+        "w_itay": {
+          "2026-08-25": {
+            "slot": "evening"
+          },
+          "2026-08-29": {
+            "slot": "evening"
+          }
+        }
+      },
       "solver_notes": [],
       "unfilled": [],
       "conflicts": []
+    },
+    "2026-08-30": {
+      "status": "draft",
+      "weekly_notes": {},
+      "assignments": {
+        "w_natan": {
+          "2026-08-30": {
+            "slot": "morning"
+          },
+          "2026-08-31": {
+            "slot": "morning"
+          },
+          "2026-09-01": {
+            "slot": "morning"
+          },
+          "2026-09-02": {
+            "slot": "morning"
+          },
+          "2026-09-03": {
+            "slot": "morning"
+          }
+        },
+        "w_vadim": {
+          "2026-09-03": {
+            "slot": "evening"
+          }
+        },
+        "w_menashe": {
+          "2026-09-02": {
+            "slot": "mid"
+          }
+        },
+        "w_ariel": {
+          "2026-09-01": {
+            "slot": "mid"
+          },
+          "2026-09-05": {
+            "slot": "mid"
+          }
+        },
+        "w_andrea": {
+          "2026-08-31": {
+            "slot": "mid"
+          },
+          "2026-09-05": {
+            "slot": "morning"
+          }
+        },
+        "w_dvir": {},
+        "w_noya": {
+          "2026-09-03": {
+            "slot": "mid"
+          }
+        },
+        "w_yuval": {
+          "2026-09-04": {
+            "custom": "16:00-18:00"
+          }
+        },
+        "w_noam": {
+          "2026-09-02": {
+            "slot": "evening"
+          }
+        },
+        "w_alon": {
+          "2026-08-30": {
+            "slot": "mid"
+          },
+          "2026-09-04": {
+            "slot": "mid"
+          }
+        },
+        "w_maya": {
+          "2026-09-01": {
+            "slot": "evening"
+          }
+        },
+        "w_itay": {
+          "2026-08-30": {
+            "slot": "evening"
+          },
+          "2026-08-31": {
+            "slot": "evening"
+          },
+          "2026-09-05": {
+            "custom": "16:00-22:00"
+          }
+        }
+      },
+      "solver_notes": []
     }
   },
   "general_instructions": []

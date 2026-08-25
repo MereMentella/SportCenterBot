@@ -3,8 +3,10 @@ roster_solver.py
 
 Pure, deterministic assignment of workers to shift slots for one week of
 data/roster.json. No LLM, no I/O — takes structured constraints (produced by
-roster_parse.py from free-text notes) and fills the grid against
-roster.json's `coverage` requirements.
+roster_parse.py from free-text notes) and fills the grid against coverage
+requirements for each date (roster.json's static `coverage` table by
+default, or derived from real facility hours when a schedule book is passed
+— see the `book` param below and roster_coverage.py).
 
 Why this is separate from roster_parse.py: the model (via roster_parse.py)
 converts free text into constraints and never assigns anyone to anything
@@ -42,6 +44,9 @@ Output is always one of three explicit signals, never a silent guess:
                  because there wasn't enough open coverage to give them more)
 """
 
+import datetime
+
+import roster_coverage
 import roster_render
 
 
@@ -87,14 +92,35 @@ def _find_conflicts(assignments, constraints):
     return conflicts
 
 
-def solve_week(roster, sunday_iso, constraints=None, locked=None):
+def solve_week(roster, sunday_iso, constraints=None, locked=None, today=None, book=None):
     """Returns {"assignments", "unfilled", "conflicts", "solver_notes"}.
-    Deterministic: same inputs always produce the same output (ties break on
-    worker id, never on dict/set iteration order)."""
+    Deterministic given the same `today` (defaults to the real current date —
+    pass one explicitly for reproducible tests): ties break on worker id,
+    never on dict/set iteration order.
+
+    Never fills a date before `today` — matches the dashboard grid's own
+    past-day lock (Shifts.jsx) and the single-cell agent actions' matching
+    guard (agent_actions._reject_if_past): the past can't be retroactively
+    scheduled. A locked cell already sitting on a past date is left exactly
+    as-is either way (see the `locked` handling below), just never reported
+    as unfilled if it's empty — there's nothing actionable about it.
+
+    `book` (2026-08-24, optional, default None): a schedule_render book
+    (schedule_render.load_book()'s return value). When given, WHICH slots a
+    date needs is derived from the real pool/gym opening hours that day
+    (roster_coverage.required_coverage_for_date) instead of read straight
+    from roster["coverage"] — closes the class of bug where Friday/Saturday
+    evening had open facility hours but no shift requirement at all, because
+    the static table never agreed with schedule.json. `book=None` (the
+    default) reproduces the exact old behavior with zero I/O — every
+    existing caller, and every test in test_roster_solver.py, is
+    unaffected; only a caller that explicitly loads and passes a real book
+    opts into hours-derived coverage. See roster_coverage.py's docstring for
+    the full design rationale."""
     constraints = constraints or {}
     locked = locked or {}
-    dates = roster_render.week_dates(sunday_iso)
-    coverage = roster.get("coverage", {})
+    today = today or datetime.date.today()
+    dates = [d for d in roster_render.week_dates(sunday_iso) if d >= today]
     active_workers = [w for w in roster["workers"] if w.get("active", True)]
 
     # assignments starts as a deep-ish copy of locked cells for every known worker.
@@ -104,11 +130,13 @@ def solve_week(roster, sunday_iso, constraints=None, locked=None):
 
     conflicts = _find_conflicts(assignments, constraints)
     unfilled = []
+    coverage_warnings = list(roster_coverage.kb_hours_warnings(book))
 
     for date in dates:
         date_iso = date.isoformat()
-        weekday_key = str(date.weekday())
-        for req in coverage.get(weekday_key, []):
+        requirements, day_warnings = roster_coverage.required_coverage_for_date(roster, date, book)
+        coverage_warnings.extend(day_warnings)
+        for req in requirements:
             slot_id = req["slot"]
             count = req["count"]
             already = sum(
@@ -171,5 +199,5 @@ def solve_week(roster, sunday_iso, constraints=None, locked=None):
         "assignments": assignments,
         "unfilled": unfilled,
         "conflicts": conflicts,
-        "solver_notes": solver_notes,
+        "solver_notes": coverage_warnings + solver_notes,
     }

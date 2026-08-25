@@ -45,6 +45,7 @@ Each Action:
 - destructive     -> the frontend styles the approve control as a warning.
 """
 
+import datetime
 import os
 import re
 import time
@@ -54,7 +55,9 @@ import bot_core
 import complaint_colors
 import kb_render
 import notices_render
+import roster_parse
 import roster_render
+import roster_solver
 import schedule_render
 import sheets_write
 
@@ -150,6 +153,13 @@ def _require_str(params, key, hint):
     return value
 
 
+def _validate_iso_date(raw, hint="תאריך לא תקין (פורמט YYYY-MM-DD)."):
+    try:
+        return datetime.date.fromisoformat(str(raw).strip()).isoformat()
+    except ValueError:
+        raise AgentValidationError(hint)
+
+
 def _require_index(params, key, entries, allowed, hint):
     """Resolves an index against a (entries, allowed_indices) context. When
     `allowed` is a set, the index must be a member of it (only what the model
@@ -211,24 +221,34 @@ def _notice_create_validate(params, ctx):
     priority = params.get("priority")
     if priority not in ("high", "normal"):
         priority = "normal"
-    return {"text": text, "priority": priority}
+    expires_on = params.get("expires_on")
+    if expires_on not in (None, ""):
+        expires_on = _validate_iso_date(expires_on, "תאריך תפוגה לא תקין (פורמט YYYY-MM-DD).")
+        if expires_on < datetime.date.today().isoformat():
+            raise AgentValidationError("תאריך התפוגה כבר עבר — יש לציין תאריך עתידי.")
+    else:
+        expires_on = None
+    return {"text": text, "priority": priority, "expires_on": expires_on}
 
 
 def _notice_create_preview(resolved, ctx):
     entries, _ = ctx
     active = [n for n in entries if n["active"]]
     before = " · ".join(n["text"] for n in active) if active else "אין הודעה פעילה כרגע"
+    warnings = []
+    if resolved["expires_on"]:
+        warnings.append(f'ההודעה תושבת אוטומטית אחרי {resolved["expires_on"]}.')
     return {
         "before": before,
         "after": resolved["text"],
-        "warnings": [],
+        "warnings": warnings,
         "anchor": {"kind": "notice_new"},
     }
 
 
 def _notice_create_apply(resolved):
     notices = notices_render.load_notices()
-    notice = notices_render.new_notice(resolved["text"], resolved["priority"], True)
+    notice = notices_render.new_notice(resolved["text"], resolved["priority"], True, resolved["expires_on"])
     notices.append(notice)
     notices_render.save_notices(notices)
     notices_render.render_special_instructions()
@@ -285,10 +305,13 @@ def _notice_set_active_preview(resolved, ctx):
     if match is None:
         raise AgentValidationError("ההודעה כבר לא קיימת.")
     state = lambda a: "פעיל" if a else "לא פעיל"
+    warnings = []
+    if notices_render.reactivating_clears_stale_expiry(match, resolved["active"]):
+        warnings.append("תאריך התפוגה שכבר עבר יבוטל אוטומטית — אחרת ההודעה תושבת שוב מיד עם הבדיקה הבאה.")
     return {
         "before": f'{state(match["active"])}: {match["text"]}',
         "after": f'{state(resolved["active"])}: {match["text"]}',
-        "warnings": [],
+        "warnings": warnings,
         "anchor": {"kind": "notice", "id": resolved["notice_id"]},
     }
 
@@ -298,6 +321,11 @@ def _notice_set_active_apply(resolved):
     for n in notices:
         if n["id"] == resolved["notice_id"]:
             n["active"] = resolved["active"]
+            # A notice reactivated past its own expires_on would otherwise
+            # get silently flipped back off by the next sweep — see
+            # notices_render.reactivating_clears_stale_expiry.
+            if notices_render.reactivating_clears_stale_expiry(n, resolved["active"]):
+                n["expires_on"] = None
             notices_render.save_notices(notices)
             notices_render.render_special_instructions()
             return n
@@ -334,8 +362,56 @@ def _notice_delete_apply(resolved):
 
 
 # ============================================================
+# notice_set_expiry — sets/clears an auto-deactivation date on an
+# existing notice, independent of notice_set_active's manual on/off.
+# ============================================================
+
+def _notice_set_expiry_validate(params, ctx):
+    entries, allowed = ctx
+    target = _require_index(params, "notice_index", entries, allowed, "לא נמצאה הודעה מתאימה.")
+    raw = params.get("expires_on")
+    expires_on = None
+    if raw not in (None, ""):
+        expires_on = _validate_iso_date(raw, "תאריך תפוגה לא תקין (פורמט YYYY-MM-DD).")
+    return {"notice_id": target["id"], "expires_on": expires_on, "_before_expires": target.get("expires_on")}
+
+
+def _notice_set_expiry_preview(resolved, ctx):
+    entries, _ = ctx
+    match = next((n for n in entries if n["id"] == resolved["notice_id"]), None)
+    if match is None:
+        raise AgentValidationError("ההודעה כבר לא קיימת.")
+    fmt = lambda d: f"עד {d}" if d else "ללא תפוגה"
+    return {
+        "before": f'{match["text"]} — {fmt(resolved["_before_expires"])}',
+        "after": f'{match["text"]} — {fmt(resolved["expires_on"])}',
+        "warnings": [],
+        "anchor": {"kind": "notice", "id": resolved["notice_id"]},
+    }
+
+
+def _notice_set_expiry_apply(resolved):
+    notices = notices_render.load_notices()
+    for n in notices:
+        if n["id"] == resolved["notice_id"]:
+            n["expires_on"] = resolved["expires_on"]
+            notices_render.save_notices(notices)
+            notices_render.render_special_instructions()
+            return n
+    raise ValueError("ההודעה כבר לא קיימת — נסח את הבקשה מחדש.")
+
+
+# ============================================================
 # kb_price_set
 # ============================================================
+
+def _peg_discount(price):
+    """10% off, rounded up — the one discount rule every item in the KB
+    uses today (see KnowledgeBase.jsx's identical client-side formula).
+    Kept in one place so the agent path and the manual-UI path can never
+    silently disagree on what "the discount" means for a given price."""
+    return str(-(-int(price) * 9 // 10))  # ceil(price * 0.9) via integer math
+
 
 def _kb_price_set_validate(params, ctx):
     entries, allowed = ctx
@@ -348,6 +424,13 @@ def _kb_price_set_validate(params, ctx):
         discounted = str(discounted).strip()
         if discounted and not discounted.isdigit():
             raise AgentValidationError("מחיר ההנחה חייב להיות מספר.")
+    discounted = discounted or None
+    # No explicit discounted value from the model, but this row already
+    # tracks a discount — re-peg it to the new price rather than leaving a
+    # stale 10%-off-the-old-price number sitting there (the exact bug this
+    # was fixed for on the manual-edit side; the agent path had it too).
+    if discounted is None and item.get("discounted") is not None:
+        discounted = _peg_discount(price)
     return {
         "_topic_idx": item["_topic_idx"],
         "_section_idx": item["_section_idx"],
@@ -355,8 +438,19 @@ def _kb_price_set_validate(params, ctx):
         "fingerprint": item["fingerprint"],
         "label": item["label"],
         "price": price,
-        "discounted": discounted or None,
+        "discounted": discounted,
     }
+
+
+def _strip_kb_item_markers(rendered):
+    """kb_render.render_item()'s output is formatted for the bot's own
+    knowledge file (a leading '* ' bullet marker, a trailing '.'), not for
+    human-facing prose in a staff-facing proposal card. Stripped identically
+    from both "before" and "after" — an identical transformation applied to
+    both sides can never turn a real change into a false no-op or vice
+    versa, so this is purely cosmetic, not a second source of truth."""
+    s = rendered[2:] if rendered.startswith("* ") else rendered
+    return s[:-1] if s.endswith(".") else s
 
 
 def _kb_price_set_preview(resolved, ctx):
@@ -365,12 +459,15 @@ def _kb_price_set_preview(resolved, ctx):
     if item is None:
         raise AgentValidationError("הפריט כבר לא קיים.")
     after_discounted = resolved["discounted"] or item.get("discounted")
-    after = f'{item["label"]}: {resolved["price"]} ש"ח'
-    if after_discounted:
-        after += f' (הנחה: {after_discounted} ש"ח)'
+    # Render "after" through the same function as "before" (item["fingerprint"]
+    # is kb_render.render_item(item)) rather than hand-building a differently
+    # formatted string — otherwise a genuine no-op (same price, same discount)
+    # never string-matches "before" and agent.py's before==after guard never
+    # catches it, so the model ends up proposing a change that changes nothing.
+    after_item = {"type": "price", "label": item["label"], "price": resolved["price"], "discounted": after_discounted}
     return {
-        "before": item["fingerprint"],
-        "after": after,
+        "before": _strip_kb_item_markers(item["fingerprint"]),
+        "after": _strip_kb_item_markers(kb_render.render_item(after_item)),
         "warnings": [],
         "anchor": _kb_anchor(resolved),
     }
@@ -428,9 +525,14 @@ def _kb_hours_set_preview(resolved, ctx):
     item = _find_kb_item(entries, resolved)
     if item is None:
         raise AgentValidationError("הפריט כבר לא קיים.")
+    # Same reasoning as _kb_price_set_preview: render "after" through
+    # kb_render.render_item so it's byte-comparable with "before" and a
+    # genuine no-op is actually caught, instead of always looking changed
+    # because of a formatting mismatch (missing "* " prefix).
+    after_item = {"type": "hours", "label": item["label"], "value": resolved["value"]}
     return {
-        "before": item["fingerprint"],
-        "after": f'{item["label"]}: {resolved["value"]}',
+        "before": _strip_kb_item_markers(item["fingerprint"]),
+        "after": _strip_kb_item_markers(kb_render.render_item(after_item)),
         "warnings": [],
         "anchor": _kb_anchor(resolved),
     }
@@ -1554,6 +1656,14 @@ def _parse_roster_date(date_str):
         raise AgentValidationError("תאריך לא תקין (יש לציין תאריך מלא, למשל 2026-08-05).")
 
 
+def _reject_if_past(date):
+    """Shared by every single-cell roster write (set/clear/swap) — mirrors
+    the dashboard grid's own past-day lock (Shifts.jsx), so the chat agent
+    can't edit a day the UI itself already treats as frozen history."""
+    if date.isoformat() < datetime.date.today().isoformat():
+        raise AgentValidationError("אי אפשר לערוך משמרת ביום שכבר עבר — רק מהיום והלאה.")
+
+
 def _cell_from_value(roster, value):
     value = (value or "").strip()
     if not value:
@@ -1574,6 +1684,7 @@ def _roster_cell_set_validate(params, ctx):
     roster = ctx
     worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
     date = _parse_roster_date(params.get("date"))
+    _reject_if_past(date)
     cell = _cell_from_value(roster, params.get("value"))
     return {"worker_id": worker["id"], "worker_name": worker["name"], "date": date.isoformat(), "cell": cell}
 
@@ -1615,6 +1726,7 @@ def _roster_cell_clear_validate(params, ctx):
     roster = ctx
     worker = _resolve_worker(roster, _require_str(params, "worker_name", "יש לציין שם עובד/ת."))
     date = _parse_roster_date(params.get("date"))
+    _reject_if_past(date)
     return {"worker_id": worker["id"], "worker_name": worker["name"], "date": date.isoformat()}
 
 
@@ -1647,6 +1759,86 @@ def _roster_cell_clear_apply(resolved):
     return {"worker_id": resolved["worker_id"], "date": resolved["date"], "cleared": True}
 
 
+# ---- roster_generate_week ----
+# Bulk-fills a whole week's open shifts through the same code path the
+# dashboard's "שיבוץ אוטומטי" button uses (roster_parse.parse_week ->
+# roster_solver.solve_week — see those modules' docstrings), instead of the
+# model hand-calling roster_cell_set once per open slot. That manual path is
+# both slow (one LLM round-trip per cell) and unreliable for full-grid
+# coverage — roster_solver.py's own docstring explains why a budget LLM
+# can't be trusted to hold a whole grid's constraints, which is exactly the
+# "forgot a lot of shifts" failure this replaces. Standing agent/UI-parity
+# rule (sport-center-bot.md, set 2026-08-16): the dashboard already had this
+# button; the agent didn't have the matching tool until now.
+
+def _roster_generate_week_validate(params, ctx):
+    if ctx is None:
+        raise AgentValidationError("אין טבלת משמרות טעונה.")
+    roster = ctx
+    date = _parse_roster_date(params.get("date"))
+    sunday_iso = roster_render.sunday_of(date).isoformat()
+    week = roster_render.get_week(roster, sunday_iso)
+
+    try:
+        parsed = roster_parse.parse_week(roster, sunday_iso, week)
+    except ValueError as e:
+        raise AgentValidationError(str(e))
+
+    if parsed["status"] == "questions":
+        compiled = " · ".join(
+            f'{q.get("worker_name") or q.get("worker_id", "")}: {q.get("question", "")}'
+            for q in parsed["questions"]
+        )
+        raise AgentValidationError(
+            "לפני שיבוץ אוטומטי יש להבהיר כמה הערות מעורפלות — "
+            f"{compiled}. אפשר לעדכן את ההערות (roster_worker_note_set) ואז לבקש את השיבוץ שוב."
+        )
+
+    result = roster_solver.solve_week(
+        roster, sunday_iso, constraints=parsed["constraints_solver"], locked=week["assignments"],
+        book=schedule_render.load_book(),
+    )
+    return {"sunday_iso": sunday_iso, "result": result}
+
+
+def _roster_generate_week_preview(resolved, ctx):
+    roster = ctx
+    sunday_iso = resolved["sunday_iso"]
+    result = resolved["result"]
+    week = roster_render.get_week(roster, sunday_iso)
+
+    before_text = roster_render.render_week_text(roster, sunday_iso)
+    next_week = dict(week, assignments=result["assignments"], solver_notes=result["solver_notes"])
+    after_roster = roster_render.set_week(roster, sunday_iso, next_week)
+    after_text = roster_render.render_week_text(after_roster, sunday_iso)
+
+    warnings = [
+        f'לא נמצא כיסוי ל-{u["weekday"]} {u["slot"]} — נדרשו {u["required"]}, שובצו {u["filled"]}.'
+        for u in result["unfilled"]
+    ] + [
+        f'שיבוץ קיים סותר זמינות: {c["worker_id"]} ב-{c["date"]} ({c["slot"]}).'
+        for c in result["conflicts"]
+    ] + result["solver_notes"]
+
+    return {
+        "before": before_text, "after": after_text, "warnings": warnings,
+        "anchor": {"kind": "roster_week", "sunday_iso": sunday_iso},
+    }
+
+
+def _roster_generate_week_apply(resolved):
+    roster = roster_render.load_roster()
+    if roster is None:
+        raise ValueError("טבלת המשמרות כבר לא קיימת — נסח את הבקשה מחדש.")
+    sunday_iso = resolved["sunday_iso"]
+    result = resolved["result"]
+    week = roster_render.get_week(roster, sunday_iso)
+    next_week = dict(week, assignments=result["assignments"], solver_notes=result["solver_notes"])
+    roster = roster_render.set_week(roster, sunday_iso, next_week)
+    roster_render.save_roster(roster)
+    return {"sunday_iso": sunday_iso, "unfilled": result["unfilled"]}
+
+
 # ---- roster_swap ----
 
 def _roster_swap_validate(params, ctx):
@@ -1658,6 +1850,7 @@ def _roster_swap_validate(params, ctx):
     if worker_a["id"] == worker_b["id"]:
         raise AgentValidationError("לא ניתן להחליף עובד/ת עם עצמו/ה.")
     date = _parse_roster_date(params.get("date"))
+    _reject_if_past(date)
     return {
         "date": date.isoformat(),
         "worker_a_id": worker_a["id"], "worker_a_name": worker_a["name"],
@@ -1761,11 +1954,48 @@ def _roster_rule_add_validate(params, ctx):
     return {"text": _require_str(params, "text", "יש לציין את תוכן הכלל.")}
 
 
+_ROSTER_RULE_STOPWORDS = {
+    "לא", "את", "של", "עם", "יחד", "גם", "כל", "יום", "ימים", "תמיד", "לעולם",
+    "באותו", "ביום", "לפני", "אחרי", "צריך", "צריכה", "מישהו", "מישהי",
+    "עובד", "עובדת", "עובדים", "ניסיון", "שעות", "בוקר", "צהריים", "ערב",
+    "לילה", "שישי", "שבת", "ראשון", "שני", "שלישי", "רביעי", "חמישי",
+    "שבוע", "סוף", "סופש", "לשבץ", "לעבוד", "מנוחה", "חופש", "החלפה",
+    "להחליף", "ביחד", "אחד", "אחת", "שתי", "הנחיה", "כלל", "מדיניות",
+    "מנהל", "מנהלת", "כאשר", "אם", "או", "אבל", "רק", "כבר", "לעולם",
+    "בשום", "אופן", "פנים", "אין", "יש", "תוסיף", "הוסף", "להוסיף",
+}
+
+
+def _unmatched_worker_name_warnings(text, ctx):
+    roster = ctx if isinstance(ctx, dict) else None
+    if not roster:
+        return []
+    known = {(w.get("name") or "").strip() for w in roster.get("workers", [])}
+    known.discard("")
+    tokens = re.findall(r"[א-ת]{2,}", text)
+    unknown = []
+    for tok in tokens:
+        # "ומאיה" (conjunction ו + מאיה) etc. — strip one leading prefix
+        # letter before giving up on a match.
+        stripped = tok[1:] if len(tok) > 2 and tok[0] in "והלבכמש" else None
+        if (
+            tok in known or stripped in known
+            or tok in _ROSTER_RULE_STOPWORDS or stripped in _ROSTER_RULE_STOPWORDS
+            or tok in unknown
+        ):
+            continue
+        unknown.append(tok)
+    if not unknown:
+        return []
+    names = "', '".join(unknown)
+    return [f"השם/המילה '{names}' לא נמצא/ו ברשימת העובדים הפעילים — ייתכן וזו טעות כתיב."]
+
+
 def _roster_rule_add_preview(resolved, ctx):
     return {
         "before": "(אין)",
         "after": resolved["text"],
-        "warnings": [],
+        "warnings": _unmatched_worker_name_warnings(resolved["text"], ctx),
         "anchor": {"kind": "roster_rule_new"},
     }
 
@@ -1864,7 +2094,11 @@ def _render_roster_ctx(roster):
             continue
         suffix = f' (הערות קבועות: {w["general_notes"]})' if w.get("general_notes") else ""
         lines.append(f'- {w["name"]}{suffix}')
-    lines.append("משמרות אפשריות (מזהה — שעות): " + ", ".join(f'{s["id"]} {s["time"]}' for s in roster["shift_slots"]))
+    lines.append("משמרות אפשריות: " + ", ".join(f'{s["label"]} ({s["time"]})' for s in roster["shift_slots"]))
+    lines.append(
+        "מזהי משמרת לפרמטר value בקריאות לכלים בלבד — אסור להזכיר אותם בשיחה עם הצוות, "
+        "רק את השם בעברית: " + ", ".join(f'{s["label"]}={s["id"]}' for s in roster["shift_slots"])
+    )
     return "\n".join(lines)
 
 
@@ -1962,8 +2196,9 @@ ACTIONS = {
         examples=["תכתוב הודעה שהבריכה סגורה מחר לתחזוקה"],
         context=_ctx_notices, context_render=_render_notices_ctx,
         fields=[
-            ("text", "str", True, "תוכן ההודעה בעברית, משפט ברור ומלא"),
+            ("text", "str", True, "תוכן ההודעה בעברית, משפט ברור ומלא — תאריך מוחלט בפועל (למשל \"ביום חמישי, 21.08\"), לעולם לא \"מחר\"/\"היום\""),
             ("priority", "enum(high|normal)", False, "high לדחוף/דחוף, אחרת normal"),
+            ("expires_on", "str", False, "תאריך תפוגה בפורמט YYYY-MM-DD — ההודעה תושבת אוטומטית אחריו. חובה כשההודעה מתייחסת לתאריך/תקופה מוגבלים"),
         ],
         validate=_notice_create_validate, preview=_notice_create_preview, apply=_notice_create_apply,
         needs_rebuild=True, destructive=False,
@@ -2000,6 +2235,18 @@ ACTIONS = {
         fields=[("notice_index", "int", True, "אינדקס ההודעה מהרשימה")],
         validate=_notice_delete_validate, preview=_notice_delete_preview, apply=_notice_delete_apply,
         needs_rebuild=True, destructive=True,
+    ),
+    "notice_set_expiry": Action(
+        id="notice_set_expiry", label="הודעות מיוחדות", section="special",
+        description="לקבוע או לבטל תאריך תפוגה להודעה קיימת — ההודעה תושבת אוטומטית אחרי התאריך, בלי למחוק אותה",
+        examples=["תשבית את ההודעה על הבריכה אחרי יום חמישי הקרוב", "תבטל את תאריך התפוגה של ההודעה על מגרשי הטניס"],
+        context=_ctx_notices, context_render=_render_notices_ctx,
+        fields=[
+            ("notice_index", "int", True, "אינדקס ההודעה מהרשימה"),
+            ("expires_on", "str", False, "תאריך תפוגה בפורמט YYYY-MM-DD, או ריק/לא צוין כדי לבטל תפוגה קיימת"),
+        ],
+        validate=_notice_set_expiry_validate, preview=_notice_set_expiry_preview, apply=_notice_set_expiry_apply,
+        needs_rebuild=True, destructive=False,
     ),
     "kb_price_set": Action(
         id="kb_price_set", label="מאגר ידע", section="kb",
@@ -2301,6 +2548,20 @@ ACTIONS = {
         ],
         validate=_roster_cell_clear_validate, preview=_roster_cell_clear_preview, apply=_roster_cell_clear_apply,
         needs_rebuild=False, destructive=False, gated=False,
+    ),
+    "roster_generate_week": Action(
+        id="roster_generate_week", label="משמרות קבלה", section="shifts",
+        description=(
+            "לשבץ אוטומטית את כל המשמרות הפתוחות בשבוע נתון, על סמך דרישות הכיסוי, הערות העובדים וההנחיות "
+            "הכלליות — משבץ בפועל דרך הסולבר הדטרמיניסטי הקיים (אותו מנוע שמפעיל כפתור השיבוץ האוטומטי בלוח "
+            "המשמרות), לא בונה שיבוץ תא-אחר-תא בעצמו. משמרות שכבר משובצות באותו שבוע נשמרות כמות שהן. אם "
+            "הערה של עובד/ת מעורפלת מדי, יוחזר צורך בהבהרה במקום ניחוש."
+        ),
+        examples=["תשבץ אוטומטית את השבוע הבא", "תמלא את כל המשמרות הפתוחות השבוע", "תשלים את הטבלה של השבוע הזה"],
+        context=_ctx_roster, context_render=_render_roster_ctx,
+        fields=[("date", "str", True, "תאריך מלא בפורמט YYYY-MM-DD, בתוך השבוע לשיבוץ")],
+        validate=_roster_generate_week_validate, preview=_roster_generate_week_preview,
+        apply=_roster_generate_week_apply, needs_rebuild=False, destructive=False, gated=False,
     ),
     "roster_swap": Action(
         id="roster_swap", label="משמרות קבלה", section="shifts",

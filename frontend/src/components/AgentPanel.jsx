@@ -6,13 +6,65 @@ import Icon from './ui/Icon'
 import Button from './ui/Button'
 import { Textarea } from './ui/Input'
 
-// The model writes markdown-style **bold** in its replies, but this bubble
-// renders plain text — strip the asterisks rather than showing them raw.
-function stripMarkdownBold(text) {
-  return text.replace(/\*\*(.+?)\*\*/g, '$1')
+// The model writes plain markdown in its replies — "* item" bullet lines,
+// **bold**, occasionally *italic* — but a bubble that just prints the raw
+// string shows the literal asterisks instead of the structure they're
+// meant to convey (a numbered price list reads as one run-on sentence with
+// stray stars in it). Parsed into real block/inline elements instead of
+// stripped, so a list actually looks like a list.
+function renderInline(text, keyPrefix) {
+  // "**bold**" before "*italic*" in the alternation — at a given position
+  // the engine tries the first branch first, so a genuine ** run is never
+  // mistaken for two adjacent single-* matches.
+  const parts = text.split(/(\*\*.+?\*\*|\*.+?\*)/g)
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**')) {
+      return <strong key={`${keyPrefix}-${i}`}>{part.slice(2, -2)}</strong>
+    }
+    if (part.startsWith('*') && part.endsWith('*')) {
+      return <em key={`${keyPrefix}-${i}`}>{part.slice(1, -1)}</em>
+    }
+    return part
+  })
 }
 
-export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId, onSessionId }) {
+function AgentMessageContent({ text }) {
+  const blocks = []
+  let currentList = null
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    const bullet = line.match(/^[*\-•]\s+(.*)$/)
+    if (bullet) {
+      if (!currentList) {
+        currentList = []
+        blocks.push({ type: 'ul', items: currentList })
+      }
+      currentList.push(bullet[1])
+    } else {
+      currentList = null
+      if (line) blocks.push({ type: 'p', text: line })
+    }
+  }
+  return (
+    <div className="flex flex-col gap-1.5">
+      {blocks.map((b, i) =>
+        b.type === 'ul' ? (
+          <ul key={i} className="m-0 flex flex-col gap-0.5 ps-4.5 list-disc">
+            {b.items.map((item, j) => (
+              <li key={j}>{renderInline(item, `${i}-${j}`)}</li>
+            ))}
+          </ul>
+        ) : (
+          <p key={i} className="m-0">
+            {renderInline(b.text, `${i}`)}
+          </p>
+        )
+      )}
+    </div>
+  )
+}
+
+export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId, onSessionId, onAgentApplied }) {
   const [history, setHistory] = useState([])
   const [input, setInput] = useState('')
   const [thinking, setThinking] = useState(false)
@@ -20,6 +72,13 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
   const { proposal, pendingCount, propose, clear } = usePendingProposal()
 
   const textareaRef = useRef(null)
+  // Bumped by handleNewConversation — lets a handleSend call notice, once
+  // its request finally resolves, that the chat it was writing into has
+  // since been cleared out from under it (see the backend's matching
+  // session["generation"] guard in agent.py, which is what actually stops
+  // the in-flight turn; this ref is the client-side half, so a late reply
+  // can't repopulate a chat the user already reset).
+  const requestGenRef = useRef(0)
 
   useEffect(() => {
     getAgentActions().then(setActions).catch(() => {})
@@ -28,6 +87,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
   async function handleSend(text) {
     const message = (text ?? input).trim()
     if (!message || thinking) return
+    const myGen = requestGenRef.current
     setInput('')
     if (textareaRef.current) textareaRef.current.style.height = 'auto'
     setHistory((h) => [...h, { role: 'staff', text: message }])
@@ -38,11 +98,28 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
       // so this is a single "thinking" state rather than staged ones.
       const result = await proposeAgentChange(message, sessionId)
 
+      if (result.cancelled) {
+        // A reset() landed mid-turn on the backend — direct writes that
+        // already happened before the stop aren't undone, so report
+        // exactly what landed rather than silently dropping the reply.
+        // Shown regardless of staleness below, since this is information
+        // about an interrupted turn, not a normal reply to repopulate.
+        if (result.applied_before_stop?.length) {
+          const summary = result.applied_before_stop.map((a) => a.after).join(' · ')
+          setHistory((h) => [...h, { role: 'agent', text: `השיחה נעצרה באמצע. בוצע לפני העצירה: ${summary}` }])
+          onAgentApplied?.(result.applied_sections)
+        }
+        return
+      }
+
+      if (requestGenRef.current !== myGen) return // superseded by a reset since this request was sent
+
       // The backend mints a session id on first contact — every response
       // carries it back so the next request can send it and get memory.
       if (result.session_id && result.session_id !== sessionId) onSessionId?.(result.session_id)
 
       setHistory((h) => [...h, { role: 'agent', text: result.text }])
+      if (result.applied_sections?.length) onAgentApplied?.(result.applied_sections)
       if (result.proposals?.length) {
         propose(result.proposals)
         // The moment a proposal is ready, jump the content pane to where the
@@ -52,16 +129,20 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
         onJumpToSection(result.proposals[0].section)
       }
     } catch (e) {
-      setHistory((h) => [...h, { role: 'agent', text: `שגיאה: ${e.message}` }])
+      if (requestGenRef.current === myGen) {
+        setHistory((h) => [...h, { role: 'agent', text: `שגיאה: ${e.message}` }])
+      }
     } finally {
-      setThinking(false)
+      if (requestGenRef.current === myGen) setThinking(false)
     }
   }
 
   async function handleNewConversation() {
-    if (sessionId) resetAgentSession(sessionId).catch(() => {})
+    requestGenRef.current += 1
+    setThinking(false)
     setHistory([])
     clear()
+    if (sessionId) resetAgentSession(sessionId).catch(() => {})
   }
 
   const groupedActions = actions.reduce((acc, a) => {
@@ -166,7 +247,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
               className="max-w-[92%] self-start rounded-xl rounded-tr-sm border border-border bg-surface-raised px-3.5 py-2.5 text-sm leading-relaxed shadow-xs"
               style={reduceMotion ? undefined : { animation: 'chip-in 200ms var(--ease-standard)' }}
             >
-              {stripMarkdownBold(m.text)}
+              <AgentMessageContent text={m.text} />
             </div>
           )
         )}
@@ -188,7 +269,7 @@ export default function AgentPanel({ open, onToggle, onJumpToSection, sessionId,
                 />
               ))}
             </span>
-            <span className="text-xs text-ink-subtle">חושב/ת…</span>
+            <span className="text-xs text-ink-subtle">חושב…</span>
           </div>
         )}
 

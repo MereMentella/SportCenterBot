@@ -236,7 +236,14 @@ async def agent_actions_list():
 
 
 @app.post("/api/agent")
-async def agent_propose(req: AgentRequest):
+def agent_propose(req: AgentRequest):
+    # Deliberately a plain (non-async) route: Starlette then runs it in a
+    # worker thread instead of on the event loop, so a same-session
+    # /api/agent/reset call sent while this is still mid-flight can
+    # actually execute concurrently and stop it — see agent.py's
+    # _STATE_LOCK docstring. An async def here calling agent.turn()'s
+    # blocking LLM call directly would freeze the whole event loop for the
+    # duration, and reset() could never preempt anything.
     try:
         return agent.turn(req.staff_message, req.session_id)
     except Exception as e:
@@ -460,7 +467,8 @@ async def generate_roster_week(sunday: str, req: RosterGenerateRequest):
         }
 
     result = roster_solver.solve_week(
-        roster, sunday, constraints=parsed["constraints_solver"], locked=week["assignments"]
+        roster, sunday, constraints=parsed["constraints_solver"], locked=week["assignments"],
+        book=schedule_render.load_book(),
     )
     next_week = dict(week)
     next_week["assignments"] = result["assignments"]
@@ -511,12 +519,18 @@ class NoticeIn(BaseModel):
     text: str
     priority: str = "normal"
     active: bool = True
+    expires_on: str | None = None  # YYYY-MM-DD, or None = never expires
 
 
 class NoticePatch(BaseModel):
     text: str | None = None
     priority: str | None = None
     active: bool | None = None
+    expires_on: str | None = None
+    # exclude_none below means "expires_on omitted" and "expires_on
+    # explicitly cleared" both arrive as None — this flag disambiguates an
+    # intentional clear from "don't touch the field".
+    clear_expiry: bool = False
 
 
 def _apply_notices():
@@ -532,13 +546,13 @@ def _apply_notices():
 
 @app.get("/api/notices")
 async def list_notices():
-    return notices_render.load_notices()
+    return notices_render.load_swept()
 
 
 @app.post("/api/notices")
 async def create_notice(body: NoticeIn):
     notices = notices_render.load_notices()
-    notice = notices_render.new_notice(body.text, body.priority, body.active)
+    notice = notices_render.new_notice(body.text, body.priority, body.active, body.expires_on)
     notices.append(notice)
     notices_render.save_notices(notices)
     _apply_notices()
@@ -550,11 +564,27 @@ async def patch_notice(notice_id: str, body: NoticePatch):
     notices = notices_render.load_notices()
     for notice in notices:
         if notice["id"] == notice_id:
-            for field, value in body.model_dump(exclude_none=True).items():
+            fields = body.model_dump(exclude_none=True, exclude={"clear_expiry"})
+            # Reactivating a notice past its own expiry date would otherwise
+            # get silently flipped back off by the next expiry sweep — the
+            # "הפעל" button would visibly do nothing. Clear the stale date
+            # so activation actually takes, unless this same request is
+            # itself setting a new expires_on.
+            cleared_stale_expiry = (
+                fields.get("active") is True
+                and "expires_on" not in fields
+                and not body.clear_expiry
+                and notices_render.reactivating_clears_stale_expiry(notice, True)
+            )
+            if cleared_stale_expiry:
+                fields["expires_on"] = None
+            for field, value in fields.items():
                 notice[field] = value
+            if body.clear_expiry:
+                notice["expires_on"] = None
             notices_render.save_notices(notices)
             _apply_notices()
-            return notice
+            return {**notice, "cleared_stale_expiry": cleared_stale_expiry}
     raise HTTPException(status_code=404, detail="Notice not found")
 
 

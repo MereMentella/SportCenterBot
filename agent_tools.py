@@ -93,6 +93,7 @@ ACTION_NAMESPACE = {
     "notice_update_text": "notices",
     "notice_set_active": "notices",
     "notice_delete": "notices",
+    "notice_set_expiry": "notices",
     "kb_price_set": "kb_price",
     "kb_hours_set": "kb_hours",
     "kb_text_set": "kb_text",
@@ -119,9 +120,27 @@ ACTION_NAMESPACE = {
     "roster_swap": "roster",
     "roster_worker_note_set": "roster",
     "roster_rule_add": "roster",
+    "roster_generate_week": "roster",
     "roster_rule_set": "roster_rules",
     "roster_rule_delete": "roster_rules",
 }
+
+# Registering an action in agent_actions.ACTIONS but forgetting it here used
+# to fail *silently and misleadingly*: .get() returned None, which is the
+# legitimate encoding for "this action needs no context," so the action's own
+# validate() received ctx=None and raised its generic "no data loaded" error.
+# That reads like broken/missing DATA to whoever sees it (staff and model
+# alike) when the truth is a missing line in this dict — it cost a real
+# misdiagnosis on 2026-08-24. A missing key is always a wiring bug, never a
+# valid state, so fail loudly at import instead of at some later chat turn.
+_UNMAPPED_ACTIONS = set(agent_actions.ACTIONS) - set(ACTION_NAMESPACE)
+if _UNMAPPED_ACTIONS:
+    raise RuntimeError(
+        "agent_tools.ACTION_NAMESPACE is missing entries for: "
+        + ", ".join(sorted(_UNMAPPED_ACTIONS))
+        + ". Every action in agent_actions.ACTIONS needs a namespace here "
+        "(or an explicit None for a context-free action)."
+    )
 
 # Namespaces built via agent_context.shortlist() — the only ones where
 # `allowed` is a real subset, so the only ones that require a prior
@@ -236,7 +255,7 @@ def _render_system_status():
     except Exception:
         pass
     try:
-        notices = notices_render.load_notices()
+        notices = notices_render.load_swept()
         active = [n for n in notices if n.get("active")]
         lines.append(f"הודעות מיוחדות: {len(active)} פעילות מתוך {len(notices)} בסה\"כ.")
         for n in active[:5]:
@@ -301,7 +320,11 @@ def _render_roster_snapshot():
     for w in roster["workers"]:
         if w.get("active", True) and w.get("general_notes"):
             lines.append(f"- {w['name']}: {w['general_notes']}")
-    lines.append("משמרות אפשריות (מזהה — שעות): " + ", ".join(f'{s["id"]} {s["time"]}' for s in roster["shift_slots"]))
+    lines.append("משמרות אפשריות: " + ", ".join(f'{s["label"]} ({s["time"]})' for s in roster["shift_slots"]))
+    lines.append(
+        "מזהי משמרת לפרמטר value בקריאות לכלים בלבד — אסור להזכיר אותם בשיחה עם הצוות, "
+        "רק את השם בעברית: " + ", ".join(f'{s["label"]}={s["id"]}' for s in roster["shift_slots"])
+    )
     today = datetime.date.today()
     this_sunday = roster_render.sunday_of(today).isoformat()
     next_sunday = roster_render.sunday_of(today + datetime.timedelta(days=7)).isoformat()
@@ -390,7 +413,7 @@ def _run_how_it_works(args, session):
 READ_TOOL_SCHEMAS = {
     "search_kb": {
         "name": "search_kb",
-        "description": "חיפוש במאגר הידע (מחירים, שעות, מדיניות). kind=price/hours מחזיר את כל הרשימה (query מתעלם); kind=text/any מחפש טקסט חופשי.",
+        "description": "חיפוש במאגר הידע (מחירים, שעות, מדיניות). kind=price/hours מחזיר את כל רשימת הפריטים המובְנים מאותו סוג בלבד (query מתעלם) — לא כל מחיר במאגר הידע נשמר כפריט מחיר נפרד, חלקם (למשל מנוי שנתי במסגרת סעיף משולב) כתובים כטקסט חופשי בתוך סעיף. אם kind=price/hours לא הניב תשובה לשאלה — יש לנסות גם kind=text או any עם מונחי החיפוש הרלוונטיים לפני שאומרים שהמידע לא קיים במאגר.",
         "parameters": {
             "type": "object",
             "properties": {

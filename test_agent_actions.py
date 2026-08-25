@@ -9,6 +9,7 @@ for L1). Uses temp copies of the real data files so a test run never
 touches the actual KB/notices/schedule on disk.
 """
 
+import datetime
 import json
 import os
 import shutil
@@ -26,6 +27,31 @@ import schedule_render
 def _load_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _future_date_iso(days_ahead=1):
+    """A date guaranteed not to trip agent_actions._reject_if_past — the
+    roster tests below exercise clear/swap/set logic, not date-boundary
+    logic, so they need *some* editable date, not a specific real one (the
+    real seed data's own dates all march into the past as days pass)."""
+    return (datetime.date.today() + datetime.timedelta(days=days_ahead)).isoformat()
+
+
+def _seed_roster_cell(worker_id, date_iso, cell):
+    """Writes one assignment directly into the sandboxed roster.json copy,
+    bypassing agent_actions — for tests that need a specific pre-existing
+    cell on a date that isn't (and, being in the future, can't be) in the
+    real seed data. Mirrors agent_actions._roster_cell_set_apply's own
+    read-modify-write shape."""
+    roster = roster_render.load_roster()
+    sunday_iso = roster_render.sunday_of(datetime.date.fromisoformat(date_iso)).isoformat()
+    week = roster_render.get_week(roster, sunday_iso)
+    days = dict(week["assignments"].get(worker_id, {}))
+    days[date_iso] = cell
+    week = dict(week)
+    week["assignments"] = {**week["assignments"], worker_id: days}
+    roster = roster_render.set_week(roster, sunday_iso, week)
+    roster_render.save_roster(roster)
 
 
 def _save_json(obj, path):
@@ -225,7 +251,11 @@ def test_kb_price_set_preview_shows_real_before(sandbox):
     items = _kb_price_items()
     resolved = a.validate({"item_index": items[0]["index"], "price": "999"}, (items, None))
     preview = a.preview(resolved, (items, None))
-    assert preview["before"] == items[0]["fingerprint"]
+    # "before" carries the same content as the real fingerprint, minus the
+    # "* "/"." bot-file markers stripped for a human-facing proposal card
+    # (see agent_actions._strip_kb_item_markers) — not the raw fingerprint
+    # verbatim.
+    assert preview["before"] == agent_actions._strip_kb_item_markers(items[0]["fingerprint"])
     assert "999" in preview["after"]
 
 
@@ -596,9 +626,10 @@ def test_complaint_create_apply_rejects_duplicate(monkeypatch):
 # ---------- roster_cell_set / roster_cell_clear / roster_swap / roster_worker_note_set ----------
 
 def test_roster_cell_set_resolves_slot_and_applies(sandbox):
+    date = _future_date_iso()
     a = action("roster_cell_set")
     ctx = roster_render.load_roster()
-    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": "evening"}, ctx)
+    resolved = a.validate({"worker_name": "נתן", "date": date, "value": "evening"}, ctx)
     assert resolved["cell"] == {"slot": "evening"}
     preview = a.preview(resolved, ctx)
     assert "evening" not in preview["after"]  # rendered as the resolved time, not the raw slot id
@@ -606,14 +637,15 @@ def test_roster_cell_set_resolves_slot_and_applies(sandbox):
     assert a.needs_rebuild is False
     a.apply(resolved)
     updated = roster_render.load_roster()
-    week = roster_render.get_week(updated, "2026-08-02")
-    assert week["assignments"]["w_natan"]["2026-08-08"] == {"slot": "evening"}
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(date)).isoformat()
+    week = roster_render.get_week(updated, sunday)
+    assert week["assignments"]["w_natan"][date] == {"slot": "evening"}
 
 
 def test_roster_cell_set_free_text_becomes_custom(sandbox):
     a = action("roster_cell_set")
     ctx = roster_render.load_roster()
-    resolved = a.validate({"worker_name": "מאיה", "date": "2026-08-08", "value": "מזנון"}, ctx)
+    resolved = a.validate({"worker_name": "מאיה", "date": _future_date_iso(), "value": "מזנון"}, ctx)
     assert resolved["cell"] == {"custom": "מזנון"}
 
 
@@ -635,33 +667,49 @@ def test_roster_cell_set_rejects_empty_value(sandbox):
     a = action("roster_cell_set")
     ctx = roster_render.load_roster()
     with pytest.raises(agent_actions.AgentValidationError):
-        a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": ""}, ctx)
+        a.validate({"worker_name": "נתן", "date": _future_date_iso(), "value": ""}, ctx)
+
+
+def test_roster_cell_set_rejects_past_date(sandbox):
+    a = action("roster_cell_set")
+    ctx = roster_render.load_roster()
+    with pytest.raises(agent_actions.AgentValidationError):
+        a.validate({"worker_name": "נתן", "date": "2020-01-01", "value": "morning"}, ctx)
 
 
 def test_roster_cell_set_anchor_shape(sandbox):
+    date = _future_date_iso()
     a = action("roster_cell_set")
     ctx = roster_render.load_roster()
-    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-08", "value": "evening"}, ctx)
+    resolved = a.validate({"worker_name": "נתן", "date": date, "value": "evening"}, ctx)
     preview = a.preview(resolved, ctx)
-    assert preview["anchor"] == {"kind": "roster_cell", "worker_id": "w_natan", "date": "2026-08-08"}
+    assert preview["anchor"] == {"kind": "roster_cell", "worker_id": "w_natan", "date": date}
 
 
 def test_roster_cell_clear_removes_existing_assignment(sandbox):
+    date = _future_date_iso()
+    _seed_roster_cell("w_natan", date, {"slot": "morning"})
     a = action("roster_cell_clear")
     ctx = roster_render.load_roster()
-    resolved = a.validate({"worker_name": "נתן", "date": "2026-08-02"}, ctx)
+    resolved = a.validate({"worker_name": "נתן", "date": date}, ctx)
     preview = a.preview(resolved, ctx)
     assert "05:45-10:00" in preview["before"]
     a.apply(resolved)
     updated = roster_render.load_roster()
-    week = roster_render.get_week(updated, "2026-08-02")
-    assert "2026-08-02" not in week["assignments"]["w_natan"]
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(date)).isoformat()
+    week = roster_render.get_week(updated, sunday)
+    assert date not in week["assignments"]["w_natan"]
 
 
 def test_roster_cell_clear_on_empty_cell_is_idempotent(sandbox):
+    # Far enough out that no real seed/live-test data could plausibly exist
+    # there yet — the app's own UI never even lets you navigate past next
+    # week (Shifts.jsx's minSunday/maxSunday), so this date is guaranteed
+    # untouched.
+    date = _future_date_iso(days_ahead=120)
     a = action("roster_cell_clear")
     ctx = roster_render.load_roster()
-    resolved = a.validate({"worker_name": "אריאל", "date": "2026-08-02"}, ctx)
+    resolved = a.validate({"worker_name": "אריאל", "date": date}, ctx)
     preview = a.preview(resolved, ctx)
     assert preview["before"].endswith("—")
     a.apply(resolved)  # should not raise even though there was nothing to remove
@@ -680,15 +728,17 @@ def test_roster_swap_exchanges_both_cells(sandbox):
 
 
 def test_roster_swap_with_one_empty_side_clears_the_other(sandbox):
+    date = _future_date_iso(days_ahead=120)  # אריאל side must be genuinely empty
+    _seed_roster_cell("w_natan", date, {"slot": "morning"})
     a = action("roster_swap")
     ctx = roster_render.load_roster()
-    # w_ariel has no assignment anywhere; w_natan has morning on 2026-08-02.
-    resolved = a.validate({"worker_a_name": "נתן", "worker_b_name": "אריאל", "date": "2026-08-02"}, ctx)
+    resolved = a.validate({"worker_a_name": "נתן", "worker_b_name": "אריאל", "date": date}, ctx)
     a.apply(resolved)
     updated = roster_render.load_roster()
-    week = roster_render.get_week(updated, "2026-08-02")
-    assert "2026-08-02" not in week["assignments"]["w_natan"]
-    assert week["assignments"]["w_ariel"]["2026-08-02"] == {"slot": "morning"}
+    sunday = roster_render.sunday_of(datetime.date.fromisoformat(date)).isoformat()
+    week = roster_render.get_week(updated, sunday)
+    assert date not in week["assignments"]["w_natan"]
+    assert week["assignments"]["w_ariel"][date] == {"slot": "morning"}
 
 
 def test_roster_swap_rejects_same_worker_twice(sandbox):

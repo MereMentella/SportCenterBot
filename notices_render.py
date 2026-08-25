@@ -4,6 +4,7 @@ are rendered; the file is bot_core's signal that an override applies at all, so
 when no notice is active it must not exist.
 """
 
+import datetime
 import json
 import os
 import time
@@ -28,8 +29,40 @@ def save_notices(notices, path=NOTICES_JSON):
         handle.write("\n")
 
 
+def sweep_expired(notices, today=None):
+    """Pure — flips 'active' False on any notice whose expires_on has
+    passed (active through expires_on inclusive). Returns (notices, changed)
+    so callers can skip a write when nothing moved. No expires_on = never
+    expires."""
+    today = today or datetime.date.today().isoformat()
+    changed = False
+    swept = []
+    for n in notices:
+        expires_on = n.get("expires_on")
+        if n.get("active") and expires_on and expires_on < today:
+            n = dict(n, active=False)
+            changed = True
+        swept.append(n)
+    return swept, changed
+
+
+def load_swept(path=NOTICES_JSON):
+    """load_notices() plus the expiry sweep, persisting the flip if
+    anything changed — the self-healing choke point every reader should
+    use instead of load_notices() directly, so an expired notice can never
+    be read back as still active."""
+    notices = load_notices(path)
+    notices, changed = sweep_expired(notices)
+    if changed:
+        save_notices(notices, path)
+    return notices
+
+
 def render_special_instructions(notices=None, path=SPECIAL_INSTRUCTIONS_PATH):
     notices = notices if notices is not None else load_notices()
+    notices, changed = sweep_expired(notices)
+    if changed:
+        save_notices(notices)
     active = [n for n in notices if n["active"]]
     if not active:
         if os.path.exists(path):
@@ -40,11 +73,25 @@ def render_special_instructions(notices=None, path=SPECIAL_INSTRUCTIONS_PATH):
     return path
 
 
-def new_notice(text, priority="normal", active=True):
+def reactivating_clears_stale_expiry(notice, new_active, today=None):
+    """True when turning this notice on would otherwise be silently undone
+    by the next expiry sweep (sweep_expired) — its expires_on has already
+    passed. The caller should clear expires_on in that case, or "activate"
+    looks like it did nothing: it flips on, the very next read flips it
+    back off, and nothing about that is visible to whoever clicked it."""
+    if not new_active:
+        return False
+    today = today or datetime.date.today().isoformat()
+    expires_on = notice.get("expires_on")
+    return bool(expires_on and expires_on < today)
+
+
+def new_notice(text, priority="normal", active=True, expires_on=None):
     return {
         "id": uuid.uuid4().hex[:8],
         "text": text,
         "priority": priority,
         "active": active,
+        "expires_on": expires_on,
         "created_at": time.strftime("%Y-%m-%d %H:%M"),
     }

@@ -15,6 +15,7 @@ run_tests.py's QA judge calls Gemini directly and is untouched.
 """
 
 import json
+import logging
 import os
 from types import SimpleNamespace
 
@@ -23,6 +24,8 @@ from google import genai
 # pyrefly: ignore [missing-import]
 from google.genai import types as genai_types
 from openai import OpenAI
+
+logger = logging.getLogger(__name__)
 
 # deepseek intentionally excluded from the default order: the key
 # authenticates but the account has no funded balance (402 Insufficient
@@ -157,6 +160,15 @@ def _call_gemini(client, spec, system_instruction, messages, response_schema):
             http_options=genai_types.HttpOptions(timeout=30000),
             response_mime_type="application/json",
             response_schema=response_schema,
+            # 2026-08-24: this was the one Gemini call site left with
+            # thinking on its (undocumented) default — one_shot_json and
+            # tool_chat both disable it outright, but this path answers real
+            # member questions, so a hard 0 risked quality on the rare
+            # multi-part question. MINIMAL keeps a little reasoning instead
+            # of cutting it entirely — Itay's call, needs his live A/B
+            # before trusting it (see handoff). thinking_budget=0 is the
+            # fallback if MINIMAL turns out not to move latency.
+            thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
         ),
     )
     return resp.text
@@ -405,6 +417,13 @@ class FallbackChatSession:
         self._messages.append({"role": "user", "content": text})
 
         errors = []
+        # 2026-08-24: logged to confirm/rule out a suspected hidden latency
+        # multiplier — a thinking-truncated malformed reply counts as "this
+        # provider failed" below and falls through to the next key, so one
+        # truncation could mean up to len(self._providers) sequential
+        # full-latency calls before a turn resolves. grep "L2 provider" on
+        # the backend log to see which key actually answered, and how many
+        # were tried first.
         for name, spec, client in self._providers:
             try:
                 if spec["kind"] == "openai":
@@ -414,10 +433,14 @@ class FallbackChatSession:
 
                 self._parse_reply(raw)  # validate before accepting; malformed JSON counts as this provider failing
                 self._messages.append({"role": "assistant", "content": raw})
+                if errors:
+                    logger.info(f"L2 provider fallthrough before success: {' | '.join(errors)}")
+                logger.info(f"L2 provider answered: {name}")
                 return SimpleNamespace(text=raw)
             except Exception as e:
                 errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
                 continue
 
         # Don't record the failed user turn's reply — next send_message() will just retry all providers again.
+        logger.error(f"L2: all providers failed — {' | '.join(errors)}")
         raise RuntimeError("All LLM providers failed. " + " | ".join(errors))

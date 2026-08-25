@@ -39,3 +39,13 @@ export function todaySundayIso() {
   const utcToday = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
   return isoOfUTC(sundayOfUTC(utcToday))
 }
+
+// LOCAL date, not new Date().toISOString() (UTC) — same correctness note as
+// scheduleUtils.todayIsoLocal: that would highlight/lock the wrong column
+// for any local time before 03:00 in Israel. Used to tell today's roster
+// column apart from already-passed ones.
+export function todayIsoUTC() {
+  const now = new Date()
+  const utcToday = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()))
+  return isoOfUTC(utcToday)
+}

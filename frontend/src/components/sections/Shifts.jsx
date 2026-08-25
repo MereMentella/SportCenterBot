@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getRoster, getRosterWeek, saveRosterWeek, saveRoster, generateRosterWeek } from '../../api'
-import { resolveCellText, weekDatesUTC, shiftWeek, todaySundayIso, HEBREW_WEEKDAYS_UTC } from '../../rosterUtils'
+import { resolveCellText, weekDatesUTC, shiftWeek, todaySundayIso, todayIsoUTC, HEBREW_WEEKDAYS_UTC } from '../../rosterUtils'
 import RosterPrintSheet from '../RosterPrintSheet'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
@@ -135,14 +135,20 @@ function ClearWeekDialog({ onConfirm, onCancel, clearing }) {
   )
 }
 
-function CellInput({ value, onChange, onBlur }) {
+function CellInput({ value, onChange, onBlur, disabled }) {
   return (
     <input
       value={value}
       onChange={(e) => onChange(e.target.value)}
       onBlur={onBlur}
+      disabled={disabled}
       placeholder="—"
-      className="w-full rounded-md border border-border bg-white px-1.5 py-1 text-center text-2xs tabular-nums focus-visible:border-primary"
+      title={disabled ? 'יום שכבר עבר — אי אפשר לערוך' : undefined}
+      className={`w-full rounded-md border px-1.5 py-1 text-center text-2xs tabular-nums focus-visible:border-primary ${
+        disabled
+          ? 'cursor-not-allowed border-border-subtle bg-surface text-ink-faint'
+          : 'border-border bg-white'
+      }`}
     />
   )
 }
@@ -180,6 +186,7 @@ export default function Shifts() {
   if (!roster || !week) return <div className="text-sm text-ink-subtle">טוען משמרות...</div>
 
   const dates = weekDatesUTC(sunday)
+  const todayIso = todayIsoUTC()
   const activeWorkers = roster.workers.filter((w) => w.active)
   // Defaulted here, not assumed present: a backend running older code
   // serves a roster with no general_instructions at all, and reading
@@ -400,11 +407,23 @@ export default function Shifts() {
       <div className="overflow-x-auto rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
         <div className="grid" style={{ gridTemplateColumns: '130px repeat(7, minmax(90px, 1fr)) 220px' }}>
           <div className="border-b border-border bg-surface px-3 py-2 text-2xs font-bold text-ink-muted">עובד/ת</div>
-          {dates.map((d, i) => (
-            <div key={i} className="border-b border-border bg-surface px-1.5 py-2 text-center text-2xs font-bold text-ink-muted tabular-nums">
-              {HEBREW_WEEKDAYS_UTC[d.getUTCDay()]} {d.getUTCDate()}.{d.getUTCMonth() + 1}
-            </div>
-          ))}
+          {dates.map((d, i) => {
+            const iso = d.toISOString().slice(0, 10)
+            const isToday = iso === todayIso
+            return (
+              <div
+                key={i}
+                className={`border-b border-border px-1.5 py-2 text-center text-2xs font-bold tabular-nums ${
+                  isToday ? 'bg-primary/10 text-ink' : 'bg-surface text-ink-muted'
+                }`}
+              >
+                {HEBREW_WEEKDAYS_UTC[d.getUTCDay()]} {d.getUTCDate()}.{d.getUTCMonth() + 1}
+                {isToday && (
+                  <span className="mr-1 rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-white">היום</span>
+                )}
+              </div>
+            )
+          })}
           <div className="border-b border-border bg-surface px-3 py-2 text-2xs font-bold text-ink-muted">הערות לשבוע</div>
 
           {activeWorkers.map((w) => {
@@ -420,13 +439,16 @@ export default function Shifts() {
                 </button>
                 {dates.map((d, i) => {
                   const iso = d.toISOString().slice(0, 10)
+                  const isToday = iso === todayIso
+                  const isPast = iso < todayIso
                   const cell = week.assignments[w.id]?.[iso]
                   return (
-                    <div key={i} className="border-b border-border-subtle px-1 py-1.5">
+                    <div key={i} className={`border-b border-border-subtle px-1 py-1.5 ${isToday ? 'bg-primary/10' : ''}`}>
                       <CellInput
                         value={resolveCellText(cell, roster.shift_slots)}
                         onChange={(text) => setCell(w.id, iso, text)}
                         onBlur={() => persist(week)}
+                        disabled={isPast}
                       />
                     </div>
                   )

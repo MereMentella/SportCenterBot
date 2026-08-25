@@ -783,9 +783,14 @@ function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
               <Button size="xs" variant="ghost" square title="ערוך" onClick={() => setEditingId(rule.id)}>
                 <Icon name="pencil" className="h-3.5 w-3.5" />
               </Button>
-              <Button size="xs" variant="danger" square title="מחק" disabled={deletingId === rule.id} onClick={() => handleDelete(rule)}>
-                <Icon name="trash" className="h-3.5 w-3.5" />
-              </Button>
+              <ConfirmButton
+                icon="trash"
+                label=""
+                size="xs"
+                title="מחק כלל"
+                disabled={deletingId === rule.id}
+                onConfirm={() => handleDelete(rule)}
+              />
             </div>
           ))}
         </div>

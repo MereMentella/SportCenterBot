@@ -1,13 +1,14 @@
 {
   "manual": {
     "אוגוסט 26": {
-      "2": "blue"
+      "2": "blue",
+      "3": "green"
     }
   },
   "rules": [
     {
       "id": "35650844",
-      "color": "blue",
+      "color": "green",
       "label": "פניות לברוך",
       "conditions": [
         {

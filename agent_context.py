@@ -172,9 +172,12 @@ def kb_item_text(item):
 # ---------- Notices ----------
 
 def notices():
-    raw = notices_render.load_notices()
+    raw = notices_render.load_swept()
     return [
-        {"index": i, "id": n["id"], "active": n["active"], "priority": n["priority"], "text": n["text"]}
+        {
+            "index": i, "id": n["id"], "active": n["active"], "priority": n["priority"],
+            "text": n["text"], "expires_on": n.get("expires_on"),
+        }
         for i, n in enumerate(raw)
     ]
 
@@ -184,6 +187,7 @@ def render_notice_lines(items):
         return "(אין הודעות כרגע)"
     return "\n".join(
         f'{n["index"]} | {"פעיל" if n["active"] else "לא פעיל"} | {n["priority"]} | {n["text"]}'
+        f' | {"עד " + n["expires_on"] if n.get("expires_on") else "ללא תפוגה"}'
         for n in items
     )
 
