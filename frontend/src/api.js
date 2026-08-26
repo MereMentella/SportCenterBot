@@ -45,6 +45,8 @@ export const createComplaint = (body) => request('/complaints', { method: 'POST'
 export const getComplaintColors = () => request('/complaints/colors')
 export const setComplaintColor = (monthTab, row, color) =>
   request('/complaints/colors/manual', { method: 'PUT', body: JSON.stringify({ month_tab: monthTab, row, color: color || null }) })
+export const createComplaintColorRule = (rule) =>
+  request('/complaints/colors/rules', { method: 'POST', body: JSON.stringify(rule) })
 export const updateComplaintColorRule = (ruleId, patch) =>
   request(`/complaints/colors/rules/${ruleId}`, { method: 'PATCH', body: JSON.stringify(patch) })
 export const deleteComplaintColorRule = (ruleId) => request(`/complaints/colors/rules/${ruleId}`, { method: 'DELETE' })

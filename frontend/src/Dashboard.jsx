@@ -21,6 +21,11 @@ const sections = {
   shifts: Shifts,
 }
 
+// Sections that own their internal scrolling (a pinned header above a
+// scrolling table) get a bounded, non-scrolling pane instead of the default
+// "whole section scrolls the pane" behavior — see MonthlyHours.jsx.
+const SELF_SCROLLING = new Set(['hours'])
+
 export default function Dashboard() {
   const [activeSection, setActiveSection] = useState('kb')
   const [agentOpen, setAgentOpen] = useState(true)
@@ -30,6 +35,7 @@ export default function Dashboard() {
   const [agentSessionId, setAgentSessionId] = useState(null)
 
   const ActiveSection = sections[activeSection]
+  const fillsPane = SELF_SCROLLING.has(activeSection)
 
   // Starts loading פניות ציבור's current month the moment the app opens —
   // regardless of which tab is active — so it's already in flight (often
@@ -70,10 +76,16 @@ export default function Dashboard() {
             onSessionId={setAgentSessionId}
             onAgentApplied={handleAgentApplied}
           />
-          <div className="flex-1 overflow-y-auto ps-4 pe-8 pb-10 pt-7">
+          <div
+            className={`flex-1 ps-4 pe-8 pt-7 ${
+              fillsPane ? 'flex min-h-0 flex-col overflow-hidden pb-6' : 'overflow-y-auto pb-10'
+            }`}
+          >
             <div
               key={`${activeSection}-${dataVersion}`}
-              className={prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'}
+              className={`${prefersReducedMotion() ? '' : 'animate-[section-in_180ms_ease-out]'} ${
+                fillsPane ? 'flex min-h-0 flex-1 flex-col' : ''
+              }`}
             >
               <ActiveSection />
             </div>

@@ -153,6 +153,7 @@
           "pool": "06:00-22:00",
           "gym": "06:00-22:00",
           "announcements": null,
+          "events": null,
           "separate": [
             {
               "label": "נשים",
@@ -163,7 +164,6 @@
               "time": "19:00-22:00"
             }
           ],
-          "events": null,
           "separate_b": [
             {
               "label": "גברים",
@@ -178,9 +178,9 @@
         "3": {
           "pool": "06:00-22:00",
           "gym": "06:00-22:00",
-          "announcements": null,
-          "separate": null,
-          "events": null,
+          "announcements": [],
+          "events": [],
+          "separate": [],
           "separate_b": null
         },
         "4": {

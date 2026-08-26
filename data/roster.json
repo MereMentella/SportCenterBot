@@ -624,11 +624,16 @@
           },
           "2026-09-05": {
             "custom": "16:00-22:00"
+          },
+          "2026-09-01": {
+            "slot": "morning"
           }
         }
       },
       "solver_notes": []
     }
   },
-  "general_instructions": []
+  "general_instructions": [
+    "לא לשבץ את מאיה ונויה ביחד"
+  ]
 }

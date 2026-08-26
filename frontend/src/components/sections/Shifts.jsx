@@ -4,7 +4,9 @@ import { resolveCellText, weekDatesUTC, shiftWeek, todaySundayIso, todayIsoUTC, 
 import RosterPrintSheet from '../RosterPrintSheet'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
+import Alert from '../ui/Alert'
 import Button from '../ui/Button'
+import Card from '../ui/Card'
 import Dialog from '../ui/Dialog'
 import Switch from '../ui/Switch'
 import ConfirmButton from '../ui/ConfirmButton'
@@ -65,7 +67,7 @@ function QuestionsPanel({ questions, onSubmit, onCancel, submitting }) {
   const [drafts, setDrafts] = useState(() => Object.fromEntries(questions.map((q, i) => [i, ''])))
 
   return (
-    <div className="mb-3 rounded-xl border border-primary bg-surface p-4">
+    <Card accent="primary" padding="md" className="mb-3">
       <div className="mb-2.5 text-sm font-bold text-ink">
         צריך/ה כמה הבהרות לפני שאפשר לשבץ בביטחון:
       </div>
@@ -84,18 +86,19 @@ function QuestionsPanel({ questions, onSubmit, onCancel, submitting }) {
         ))}
       </div>
       <div className="mt-3 flex gap-2">
-        <button
+        <Button
+          size="sm"
+          variant="dark"
           disabled={submitting}
           onClick={() => onSubmit(questions.map((q, i) => ({ question: q.question, answer: drafts[i] })))}
-          className="rounded-lg bg-ink px-3.5 py-1.5 text-xs font-bold text-white disabled:opacity-40"
         >
           {submitting ? 'משבץ…' : 'שלח תשובות ושבץ'}
-        </button>
-        <button onClick={onCancel} className="rounded-lg px-3.5 py-1.5 text-xs font-bold text-ink-subtle hover:text-ink-muted">
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onCancel}>
           ביטול
-        </button>
+        </Button>
       </div>
-    </div>
+    </Card>
   )
 }
 
@@ -182,8 +185,20 @@ export default function Shifts() {
     getRosterWeek(sunday).then(setWeek).catch((e) => setError(e.message))
   }, [sunday])
 
-  if (error) return <div className="text-sm text-danger">{error}</div>
-  if (!roster || !week) return <div className="text-sm text-ink-subtle">טוען משמרות...</div>
+  if (error) return <Alert tone="danger">{error}</Alert>
+  if (!roster || !week) {
+    return (
+      <Card padding="none" className="overflow-hidden">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-2 border-t border-border-subtle px-4.5 py-3 first:border-t-0">
+            {Array.from({ length: 6 }).map((_, j) => (
+              <div key={j} className="h-3.5 flex-1 animate-pulse rounded bg-surface-sunken" />
+            ))}
+          </div>
+        ))}
+      </Card>
+    )
+  }
 
   const dates = weekDatesUTC(sunday)
   const todayIso = todayIsoUTC()
@@ -330,43 +345,36 @@ export default function Shifts() {
       <div className="mb-1 flex items-center justify-between">
         <h1 className="m-0 text-2xl font-extrabold">משמרות קבלה</h1>
         <div className="flex items-center gap-2">
-          <button
+          <Button
+            size="sm"
+            variant="secondary"
+            icon="chevronRight"
             disabled={sunday === minSunday}
             onClick={() => setSunday(shiftWeek(sunday, -1))}
-            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
           >
-            → שבוע קודם
-          </button>
+            שבוע קודם
+          </Button>
           <span className="text-sm font-bold tabular-nums">
             {dates[0].getUTCDate()}.{dates[0].getUTCMonth() + 1} – {dates[6].getUTCDate()}.{dates[6].getUTCMonth() + 1}.{dates[6].getUTCFullYear()}
           </span>
-          <button
+          <Button
+            size="sm"
+            variant="secondary"
+            iconEnd="chevronLeft"
             disabled={sunday === maxSunday}
             onClick={() => setSunday(shiftWeek(sunday, 1))}
-            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
           >
-            שבוע הבא ←
-          </button>
-          <button
-            disabled={generating}
-            onClick={() => handleGenerate(null)}
-            className="rounded-lg bg-primary px-3 py-1.5 text-xs font-bold text-white hover:bg-primary-hover disabled:opacity-40"
-          >
+            שבוע הבא
+          </Button>
+          <Button size="sm" variant="primary" disabled={generating} onClick={() => handleGenerate(null)}>
             {generating ? 'משבץ…' : 'בקש מה-AI לשבץ'}
-          </button>
-          <button
-            onClick={() => setPrinting(true)}
-            className="rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-bold text-ink-muted hover:bg-border"
-          >
+          </Button>
+          <Button size="sm" variant="secondary" onClick={() => setPrinting(true)}>
             תצוגה להדפסה
-          </button>
-          <button
-            disabled={weekIsEmpty}
-            onClick={() => setClearDialogOpen(true)}
-            className="rounded-lg border border-danger-border bg-white px-3 py-1.5 text-xs font-bold text-danger hover:bg-danger-bg disabled:opacity-40 disabled:hover:bg-white"
-          >
+          </Button>
+          <Button size="sm" variant="danger" disabled={weekIsEmpty} onClick={() => setClearDialogOpen(true)}>
             נקה טבלה
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -377,9 +385,7 @@ export default function Shifts() {
         טבלת שיבוץ שבועית לצוות הקבלה. {saving && <span className="text-ink-subtle">שומר…</span>}
       </p>
 
-      {generateError && (
-        <div className="mb-3 rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger">{generateError}</div>
-      )}
+      {generateError && <Alert tone="danger" onDismiss={() => setGenerateError(null)} className="mb-3">{generateError}</Alert>}
       {questions && (
         <QuestionsPanel
           questions={questions}
@@ -389,22 +395,18 @@ export default function Shifts() {
         />
       )}
       {week.solver_notes?.length > 0 && (
-        <div className="mb-3 rounded-lg border border-border bg-surface px-3.5 py-2.5 text-xs text-ink-subtle">
+        <Alert tone="primary" className="mb-3">
           {week.solver_notes.map((note, i) => <div key={i}>{note}</div>)}
-        </div>
+        </Alert>
       )}
       {week.unfilled?.length > 0 && (
-        <div className="mb-3 rounded-lg border border-warning bg-surface-raised px-3.5 py-2.5 text-xs text-warning">
-          {week.unfilled.length} משמרות לא מכוסות השבוע.
-        </div>
+        <Alert tone="warning" className="mb-3">{week.unfilled.length} משמרות לא מכוסות השבוע.</Alert>
       )}
       {week.conflicts?.length > 0 && (
-        <div className="mb-3 rounded-lg border border-danger-border bg-danger-bg px-3.5 py-2.5 text-xs text-danger">
-          {week.conflicts.length} שיבוצים סותרים זמינות שצוינה.
-        </div>
+        <Alert tone="danger" className="mb-3">{week.conflicts.length} שיבוצים סותרים זמינות שצוינה.</Alert>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
+      <Card padding="none" className="overflow-x-auto">
         <div className="grid" style={{ gridTemplateColumns: '130px repeat(7, minmax(90px, 1fr)) 220px' }}>
           <div className="border-b border-border bg-surface px-3 py-2 text-2xs font-bold text-ink-muted">עובד/ת</div>
           {dates.map((d, i) => {
@@ -488,9 +490,9 @@ export default function Shifts() {
             )
           })}
         </div>
-      </div>
+      </Card>
 
-      <div className="mt-4 rounded-xl border border-border bg-white p-4">
+      <Card padding="md" className="mt-4">
         <div className="mb-2.5 flex items-center justify-between">
           <label className="text-2xs font-bold text-ink-subtle">הנחיות כלליות לשיבוץ</label>
           {rulesSaving && <span className="text-2xs text-ink-subtle">שומר…</span>}
@@ -535,16 +537,11 @@ export default function Shifts() {
             placeholder='למשל: "אין לשבץ את דנה ומאיה יחד"'
             className="min-w-0 flex-1 text-sm"
           />
-          <button
-            type="button"
-            disabled={!newRule.trim() || rulesSaving}
-            onClick={addRule}
-            className="shrink-0 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs font-bold text-ink-subtle hover:border-primary hover:text-primary disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            + הוסף כלל
-          </button>
+          <Button size="sm" variant="dashed" icon="plus" disabled={!newRule.trim() || rulesSaving} onClick={addRule}>
+            הוסף כלל
+          </Button>
         </div>
-      </div>
+      </Card>
     </div>
   )
 }
@@ -580,13 +577,9 @@ function GeneralNotesEditor({ worker, roster, onSaved, onError }) {
         placeholder='למשל: "לא יכול לפני 16:00 — עבודה במשרד"'
         className="min-h-14 w-full"
       />
-      <button
-        disabled={!dirty || saving}
-        onClick={save}
-        className="rounded-lg bg-ink px-3 py-1.5 text-xs font-bold text-white disabled:opacity-40"
-      >
+      <Button size="sm" variant="dark" disabled={!dirty || saving} onClick={save}>
         {saving ? 'שומר…' : 'שמור'}
-      </button>
+      </Button>
     </div>
   )
 }

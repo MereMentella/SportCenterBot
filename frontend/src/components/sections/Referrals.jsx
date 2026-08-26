@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
 import { getKb } from '../../api'
+import Alert from '../ui/Alert'
+import Card from '../ui/Card'
 
 // Referral contacts are real KB data the bot already uses when a member asks about
 // the swim academy, the water park, or the therapeutic pool — pulled straight from
@@ -27,17 +29,22 @@ export default function Referrals() {
         אנשי קשר חיצוניים להפניית חברים. נתונים אלה נלקחים ישירות ממאגר הידע (בריכה) — לעריכה עברו ללשונית "מאגר ידע".
       </p>
 
-      {error && <div className="text-sm text-danger">שגיאה בטעינת הפניות: {error}</div>}
-      {!items && !error && <div className="text-sm text-ink-subtle">טוען...</div>}
+      {error && <Alert tone="danger">שגיאה בטעינת הפניות: {error}</Alert>}
+      {!items && !error && (
+        <div className="flex flex-col gap-3">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Card key={i}>
+              <div className="h-4 w-2/3 animate-pulse rounded bg-surface-sunken" />
+            </Card>
+          ))}
+        </div>
+      )}
 
       <div className="flex flex-col gap-3">
         {items?.map((item, i) => (
-          <div
-            key={i}
-            className="rounded-xl border border-border bg-white p-5 text-sm leading-relaxed shadow-[0_1px_2px_rgba(3,53,85,0.04)]"
-          >
+          <Card key={i} className="text-sm leading-relaxed">
             {item.text}
-          </div>
+          </Card>
         ))}
       </div>
 

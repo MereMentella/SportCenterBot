@@ -1,18 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import { getScheduleMonth, getScheduleMonths, publishSchedule, saveScheduleMonth } from '../../api'
-import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
+import { usePendingProposal, scrollToAnchor, prefersReducedMotion } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER } from '../SuggestionControls'
 import SchedulePrintSheet from '../SchedulePrintSheet'
 import {
   resolveDay, serializeEntries, parseEntries, todayIsoLocal,
   effectiveWeekdayDefault, weekParity, toUTCDate, addUTCDays, isoOfUTC,
 } from '../../scheduleUtils'
+import Alert from '../ui/Alert'
+import Badge from '../ui/Badge'
 import Icon from '../ui/Icon'
 import Button from '../ui/Button'
+import Card from '../ui/Card'
 import Switch from '../ui/Switch'
-import { Textarea } from '../ui/Input'
+import Input, { Textarea } from '../ui/Input'
 
 const HEBREW_WEEKDAYS = { 0: 'ראשון', 1: 'שני', 2: 'שלישי', 3: 'רביעי', 4: 'חמישי', 5: 'שישי', 6: 'שבת' }
+
+const DAY_GRID_COLS = '100px 90px 1fr 90px'
 
 function ScheduleSuggestion({ proposal, pending, spanClass = 'col-span-4' }) {
   const ref = useRef(null)
@@ -43,6 +48,48 @@ function EntryList({ entries }) {
   return <>{entries.map((e) => (e.time ? `${e.label} ${e.time}` : e.label)).join(', ')}</>
 }
 
+// How far `scroller` must scroll to center `rowEl`, clamped to the
+// scroller's real scrollable range. Shared by the auto-scroll-to-today
+// effect and the "חזור להיום" button's visibility/click, so the two can
+// never disagree about whether jumping to today would actually move
+// anything — a ~0 result means centering is already achieved OR
+// impossible (the row sits within half a viewport of either end), which
+// is exactly when the button must not render (see standing rule: no
+// clickable control that does nothing).
+function centerOffset(scroller, rowEl) {
+  const r = rowEl.getBoundingClientRect()
+  const c = scroller.getBoundingClientRect()
+  const desired = scroller.scrollTop + (r.top + r.height / 2) - (c.top + c.height / 2)
+  const max = scroller.scrollHeight - scroller.clientHeight
+  return Math.max(0, Math.min(desired, max)) - scroller.scrollTop
+}
+
+// Loading placeholder matching the real table's shape, for both first paint
+// and a month switch — same rationale as Complaints.jsx's skeleton: nothing
+// should jump when the data lands.
+function HoursSkeleton() {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <Card padding="none" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="grid shrink-0 gap-2 bg-surface px-4.5 py-3" style={{ gridTemplateColumns: DAY_GRID_COLS }}>
+          {Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="h-2.5 w-10 animate-pulse rounded bg-surface-sunken" />
+          ))}
+        </div>
+        <div className="min-h-0 flex-1 overflow-hidden">
+          {Array.from({ length: 8 }).map((_, i) => (
+            <div key={i} className="grid items-center gap-2 border-t border-border-subtle px-4.5 py-3" style={{ gridTemplateColumns: DAY_GRID_COLS }}>
+              {Array.from({ length: 4 }).map((_, j) => (
+                <div key={j} className="h-3.5 animate-pulse rounded bg-surface-sunken" />
+              ))}
+            </div>
+          ))}
+        </div>
+      </Card>
+    </div>
+  )
+}
+
 function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
   const resolved = resolveDay(weekdayDefault, exception)
   const [pool, setPool] = useState(resolved.pool)
@@ -54,24 +101,17 @@ function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
 
   return (
     <div className="col-span-4 rounded-xl border border-primary bg-surface p-3.5">
-      <div className="mb-2 flex items-center gap-2">
-        <input type="checkbox" checked={closed} onChange={(e) => setClosed(e.target.checked)} />
-        <span className="text-sm font-bold">סגור ביום זה</span>
+      <div className="mb-2.5">
+        <Switch checked={closed} onChange={setClosed} label="סגור ביום זה" tone="danger" />
       </div>
       {!closed && (
         <div className="mb-2 flex gap-2">
-          <input
-            className="w-32 rounded-lg border border-border px-2 py-1 text-sm tabular-nums"
-            placeholder="שעות בריכה"
-            value={pool}
-            onChange={(e) => setPool(e.target.value)}
-          />
-          <input
-            className="w-32 rounded-lg border border-border px-2 py-1 text-sm tabular-nums"
-            placeholder="שעות חדר כושר"
-            value={gym}
-            onChange={(e) => setGym(e.target.value)}
-          />
+          <div className="w-32">
+            <Input size="sm" placeholder="שעות בריכה" value={pool} onChange={(e) => setPool(e.target.value)} />
+          </div>
+          <div className="w-32">
+            <Input size="sm" placeholder="שעות חדר כושר" value={gym} onChange={(e) => setGym(e.target.value)} />
+          </div>
         </div>
       )}
       <label className="mb-1 block text-2xs font-bold text-ink-subtle">הודעות ליום זה</label>
@@ -103,7 +143,9 @@ function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
         </>
       )}
       <div className="flex gap-2">
-        <button
+        <Button
+          size="sm"
+          variant="dark"
           onClick={() => {
             const announcements = parseEntries(announcementsText)
             onSave(
@@ -119,22 +161,22 @@ function DayEditor({ weekdayDefault, exception, onSave, onClose }) {
             )
             onClose()
           }}
-          className="rounded-lg bg-ink px-3 py-1.5 text-xs font-bold text-white"
         >
           שמור חריגה
-        </button>
-        <button
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
           onClick={() => {
             onSave(null) // clear exception, back to weekly default
             onClose()
           }}
-          className="rounded-lg border border-border px-3 py-1.5 text-xs font-bold text-ink-subtle"
         >
           אפס לברירת מחדל
-        </button>
-        <button onClick={onClose} className="rounded-lg px-3 py-1.5 text-xs font-bold text-ink-subtle">
+        </Button>
+        <Button size="sm" variant="ghost" onClick={onClose}>
           ביטול
-        </button>
+        </Button>
       </div>
     </div>
   )
@@ -176,22 +218,39 @@ function WeeklyDefaultRow({ jsWeekday, entry, anchorIso, onSave }) {
   const [separateText, setSeparateText] = useState(serializeEntries(activeNow.separate))
   const [saved, setSaved] = useState(false)
 
+  // Read-first screen — defaults are edited rarely, so this saves on blur
+  // instead of a per-row button (there were 7, one per weekday, permanently
+  // visible). Reads the four fields' *current* local state at blur time, so
+  // tabbing across fields in one row just means an extra save call, not a
+  // lost edit. Payload shape is untouched from the original click handler —
+  // the separate/separate_b alternation split here is subtle and correct,
+  // only the trigger moved.
+  function commit() {
+    const typed = parseEntries(separateText)
+    onSave({
+      pool,
+      gym,
+      announcements: parseEntries(announcementsText),
+      events: parseEntries(eventsText),
+      separate: isSecondActive ? entry.separate ?? null : typed,
+      separate_b: isSecondActive ? typed : entry.separate_b ?? null,
+    })
+    setSaved(true)
+    setTimeout(() => setSaved(false), 1500)
+  }
+
   return (
     <div className="grid items-start gap-2 border-t border-border-subtle px-4.5 py-3 text-sm" style={{ gridTemplateColumns: '70px 1fr 1fr 1fr 1fr 60px' }}>
       <div className="pt-1.5 font-bold text-ink">{HEBREW_WEEKDAYS[jsWeekday]}</div>
-      <div className="flex flex-col gap-1">
-        <input
-          className="rounded-lg border border-border px-2 py-1 text-xs tabular-nums"
-          placeholder="שעות בריכה"
-          value={pool}
-          onChange={(e) => setPool(e.target.value)}
-        />
-        <input
-          className="rounded-lg border border-border px-2 py-1 text-xs tabular-nums"
-          placeholder="שעות חדר כושר"
-          value={gym}
-          onChange={(e) => setGym(e.target.value)}
-        />
+      <div className="flex flex-col gap-1.5">
+        <div>
+          <div className="mb-0.5 text-2xs font-bold text-ink-faint">בריכה</div>
+          <Input size="xs" placeholder="שעות בריכה" value={pool} onChange={(e) => setPool(e.target.value)} onBlur={commit} />
+        </div>
+        <div>
+          <div className="mb-0.5 text-2xs font-bold text-ink-faint">חדר כושר</div>
+          <Input size="xs" placeholder="שעות חדר כושר" value={gym} onChange={(e) => setGym(e.target.value)} onBlur={commit} />
+        </div>
       </div>
       <Textarea
         rows={1}
@@ -199,43 +258,26 @@ function WeeklyDefaultRow({ jsWeekday, entry, anchorIso, onSave }) {
         placeholder="רחצה נפרדת"
         value={separateText}
         onChange={(e) => setSeparateText(e.target.value)}
+        onBlur={commit}
       />
-      <div className="flex flex-col gap-1">
-        <Textarea
-          rows={1}
-          size="sm"
-          placeholder="אירועים"
-          value={eventsText}
-          onChange={(e) => setEventsText(e.target.value)}
-        />
-        <Textarea
-          rows={1}
-          size="sm"
-          placeholder="הודעות"
-          value={announcementsText}
-          onChange={(e) => setAnnouncementsText(e.target.value)}
-        />
+      <div className="flex flex-col gap-1.5">
+        <div>
+          <div className="mb-0.5 text-2xs font-bold text-ink-faint">אירועים</div>
+          <Textarea rows={1} size="sm" placeholder="אירועים" value={eventsText} onChange={(e) => setEventsText(e.target.value)} onBlur={commit} />
+        </div>
+        <div>
+          <div className="mb-0.5 text-2xs font-bold text-ink-faint">הודעות</div>
+          <Textarea
+            rows={1}
+            size="sm"
+            placeholder="הודעות"
+            value={announcementsText}
+            onChange={(e) => setAnnouncementsText(e.target.value)}
+            onBlur={commit}
+          />
+        </div>
       </div>
-      <div className="pt-1">
-        <button
-          onClick={() => {
-            const typed = parseEntries(separateText)
-            onSave({
-              pool,
-              gym,
-              announcements: parseEntries(announcementsText),
-              events: parseEntries(eventsText),
-              separate: isSecondActive ? entry.separate ?? null : typed,
-              separate_b: isSecondActive ? typed : entry.separate_b ?? null,
-            })
-            setSaved(true)
-            setTimeout(() => setSaved(false), 1500)
-          }}
-          className="rounded-lg bg-ink px-2.5 py-1 text-2xs font-bold text-white"
-        >
-          {saved ? 'נשמר ✓' : 'שמור'}
-        </button>
-      </div>
+      <div className="pt-1.5 text-2xs font-bold text-success">{saved ? 'נשמר ✓' : ''}</div>
     </div>
   )
 }
@@ -257,7 +299,7 @@ function WeeklyDefaultsEditor({ schedule, onSaveWeekday, onToggleWeek }) {
   const genderLabel = currentWeekGenderLabel(schedule)
 
   return (
-    <div className="mb-4 overflow-hidden rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
+    <Card padding="none" className="mb-4 overflow-hidden">
       <button
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between gap-2 px-4.5 py-3 text-right text-sm font-bold text-ink hover:bg-surface"
@@ -268,7 +310,7 @@ function WeeklyDefaultsEditor({ schedule, onSaveWeekday, onToggleWeek }) {
         </span>
       </button>
       {open && (
-        <div className="border-t border-border-subtle">
+        <div className="max-h-[45vh] overflow-y-auto border-t border-border-subtle">
           <p className="px-4.5 pt-3 text-2xs text-ink-subtle">
             השעות הקבועות של כל יום בשבוע. רחצה נפרדת מתחלפת אוטומטית מגדר בין שבועות — שינוי כאן חל על כל החודשים שמשתמשים בברירת המחדל הזו, לא רק על החודש הנוכחי.
           </p>
@@ -281,6 +323,16 @@ function WeeklyDefaultsEditor({ schedule, onSaveWeekday, onToggleWeek }) {
               />
             </div>
           )}
+          <div
+            className="mt-2 grid gap-2 px-4.5 text-2xs font-bold uppercase tracking-wide text-ink-faint"
+            style={{ gridTemplateColumns: '70px 1fr 1fr 1fr 1fr 60px' }}
+          >
+            <div>יום</div>
+            <div>שעות</div>
+            <div>רחצה נפרדת</div>
+            <div>אירועים והודעות</div>
+            <div></div>
+          </div>
           <div className="mt-1">
             {[0, 1, 2, 3, 4, 5, 6].map((jsWeekday) => (
               <WeeklyDefaultRow
@@ -298,7 +350,7 @@ function WeeklyDefaultsEditor({ schedule, onSaveWeekday, onToggleWeek }) {
           </div>
         </div>
       )}
-    </div>
+    </Card>
   )
 }
 
@@ -311,9 +363,12 @@ export default function MonthlyHours() {
   const [editingDate, setEditingDate] = useState(null)
   const [saveMsg, setSaveMsg] = useState(null)
   const [printing, setPrinting] = useState(false)
+  const [canJumpToToday, setCanJumpToToday] = useState(false)
   const todayRowRef = useRef(null)
+  const tableScrollRef = useRef(null)
   const scrolledForMonthRef = useRef(null)
   const pending = { status, error: proposalError, onApprove: approve, onReject: reject }
+  const monthIsCurrent = months?.find((m) => m.key === monthKey)?.is_current
 
   // Same isoDate() convention used for exception keys/anchors below, so
   // "today" compares apples-to-apples against each row's `iso` — doubles as
@@ -339,28 +394,59 @@ export default function MonthlyHours() {
       .catch((e) => setError(e.message))
   }, [monthKey])
 
-  // Scroll today's row into view once per month LOAD — not on every
-  // schedule mutation. `schedule` gets a new object reference on every
-  // save (a weekday default, a day exception, the alternation-week
-  // toggle), and this effect used to key on `schedule` itself, so any of
-  // those mid-session edits silently yanked the view back down to today's
-  // row. Keying the "already scrolled" flag on monthKey instead means it
-  // fires exactly once when a month's data first arrives, and again only
-  // if the user switches to a different month — never on an in-place edit.
-  // Sections remount on tab switch (Dashboard keys on activeSection), so a
-  // fresh mount's null ref still re-scrolls the first time the tab reopens.
+  // Scroll (the table, not the page) to center today's row once per month
+  // LOAD — not on every schedule mutation, and never for a non-current
+  // month. `schedule` gets a new object reference on every save (a weekday
+  // default, a day exception, the alternation-week toggle); keying only on
+  // `monthKey` for the "already scrolled" flag means an in-place edit never
+  // re-triggers this.
+  //
+  // The `schedule.start_date.slice(0, 7) !== monthKey` guard is the fix for
+  // the actual bug this replaced: on a month switch, React runs this effect
+  // in the same commit as the fetch effect below, while `schedule` is still
+  // the OUTGOING month's data — without the guard it scrolled to the old
+  // month's today row (a home-screen jump on every month click) and then
+  // poisoned `scrolledForMonthRef` so the new month never scrolled either.
+  // `start_date[:7]` is the backend's own month-key definition
+  // (schedule_render._month_key), so this is an exact match, not a guess.
   useEffect(() => {
-    if (schedule && todayRowRef.current && scrolledForMonthRef.current !== monthKey) {
-      scrollToAnchor(todayRowRef.current)
-      scrolledForMonthRef.current = monthKey
+    if (!schedule || !monthIsCurrent) return
+    if (schedule.start_date.slice(0, 7) !== monthKey) return
+    if (scrolledForMonthRef.current === monthKey) return
+    const scroller = tableScrollRef.current
+    const rowEl = todayRowRef.current
+    if (!scroller || !rowEl) return
+    scroller.scrollTo({
+      top: scroller.scrollTop + centerOffset(scroller, rowEl),
+      behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+    })
+    scrolledForMonthRef.current = monthKey
+  }, [schedule, monthKey, monthIsCurrent])
+
+  // Tracks whether jumping to today would actually move the table, so the
+  // "חזור להיום" pill only ever renders when clicking it does something —
+  // see centerOffset's comment. Depends on `schedule` (not just `monthKey`)
+  // so it re-attaches once the new month's row actually mounts, instead of
+  // measuring a detached node left over from the outgoing month.
+  useEffect(() => {
+    const scroller = tableScrollRef.current
+    const rowEl = todayRowRef.current
+    if (!scroller || !rowEl) {
+      setCanJumpToToday(false)
+      return
     }
+    function check() {
+      setCanJumpToToday(Math.abs(centerOffset(scroller, rowEl)) > 4)
+    }
+    check()
+    scroller.addEventListener('scroll', check, { passive: true })
+    return () => scroller.removeEventListener('scroll', check)
   }, [schedule, monthKey])
 
-  if (error) return <div className="text-base text-danger">שגיאה: {error}</div>
-  if (!months || !schedule) return <div className="text-base text-ink-subtle">טוען לוח זמנים...</div>
+  if (error) return <Alert tone="danger">שגיאה: {error}</Alert>
+  if (!months || !schedule) return <HoursSkeleton />
 
   const days = daysInRange(schedule.start_date, schedule.end_date)
-  const monthIsCurrent = months.find((m) => m.key === monthKey)?.is_current
   const monthIsPublished = months.find((m) => m.key === monthKey)?.is_published
   const monthIndex = months.findIndex((m) => m.key === monthKey)
 
@@ -436,28 +522,11 @@ export default function MonthlyHours() {
   }
 
   return (
-    <div>
+    <div className="flex h-full min-h-0 flex-col">
       {printing && <SchedulePrintSheet schedule={schedule} onClose={() => setPrinting(false)} />}
-      <div className="mb-1 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <button
-            disabled={monthIndex <= 0}
-            onClick={() => setMonthKey(months[monthIndex - 1].key)}
-            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
-          >
-            → חודש קודם
-          </button>
-          <button
-            disabled={monthIndex < 0 || monthIndex >= months.length - 1}
-            onClick={() => setMonthKey(months[monthIndex + 1].key)}
-            className="rounded-lg border border-border bg-surface px-2.5 py-1 text-xs font-bold text-ink-muted hover:bg-border disabled:opacity-40 disabled:hover:bg-surface"
-          >
-            חודש הבא ←
-          </button>
-        </div>
-        <h1 className="m-0 text-2xl font-extrabold">
-          טבלת שעות חודשית — {schedule.hebrew_month} {schedule.year}
-        </h1>
+
+      <div className="mb-2 flex shrink-0 items-center justify-between">
+        <h1 className="m-0 text-2xl font-extrabold">טבלת שעות חודשית</h1>
         <div className="flex items-center gap-2">
           {saveMsg && (
             <span className="flex items-center gap-1 text-sm font-bold text-success">
@@ -465,68 +534,96 @@ export default function MonthlyHours() {
               {saveMsg}
             </span>
           )}
-          <Button size="md" variant="dark" icon="printer" onClick={() => setPrinting(true)}>
+          <Button size="md" variant="primary" icon="printer" onClick={() => setPrinting(true)}>
             הדפסה / PDF
           </Button>
-          <Button size="md" variant="primary" onClick={handlePublish}>
+          <Button size="md" variant="secondary" onClick={handlePublish}>
             פרסם ועדכן את הבוט
           </Button>
         </div>
       </div>
-      <p className="m-0 mb-3 text-base text-ink-muted">
+
+      <div className="mb-3 flex shrink-0 items-center gap-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          icon="chevronRight"
+          disabled={monthIndex <= 0}
+          onClick={() => setMonthKey(months[monthIndex - 1].key)}
+        >
+          חודש קודם
+        </Button>
+        <span className="min-w-32 text-center text-sm font-bold text-ink">
+          {schedule.hebrew_month} {schedule.year}
+        </span>
+        <Button
+          size="sm"
+          variant="secondary"
+          iconEnd="chevronLeft"
+          disabled={monthIndex < 0 || monthIndex >= months.length - 1}
+          onClick={() => setMonthKey(months[monthIndex + 1].key)}
+        >
+          חודש הבא
+        </Button>
+      </div>
+
+      <p className="m-0 mb-3 shrink-0 text-base text-ink-muted">
         ברירת המחדל מבוססת על שעות השבוע הרגילות — עריכה נדרשת רק לימים שחורגים ממנה. עריכות ימים נשמרות אוטומטית כטיוטה; "פרסם" שולח את הלוח הנוכחי לבוט.
       </p>
 
       {!monthIsPublished && (
-        <div className="mb-5 flex items-start gap-2 rounded-lg border border-warning-border bg-warning-bg px-4 py-2.5 text-sm font-bold text-warning">
-          <Icon name="warning" className="mt-0.5 h-4 w-4" />
-          <span>החודש הזה עדיין לא פורסם אצל הבוט — הוא טיוטה בלבד עד "פרסם".
-          {monthIsCurrent && ' זהו החודש הנוכחי.'}</span>
-        </div>
+        <Alert tone="warning" className="mb-5 shrink-0">
+          החודש הזה עדיין לא פורסם אצל הבוט — הוא טיוטה בלבד עד "פרסם".
+          {monthIsCurrent && ' זהו החודש הנוכחי.'}
+        </Alert>
       )}
 
       {proposal?.anchor?.kind === 'schedule_publish' && (
-        <div className="mb-5">
+        <div className="mb-5 shrink-0">
           <ScheduleSuggestion proposal={proposal} pending={pending} spanClass="" />
         </div>
       )}
 
-      <WeeklyDefaultsEditor
-        schedule={schedule}
-        onSaveWeekday={setWeekdayDefault}
-        onToggleWeek={toggleAlternationWeek}
-      />
+      <div className="shrink-0">
+        <WeeklyDefaultsEditor
+          schedule={schedule}
+          onSaveWeekday={setWeekdayDefault}
+          onToggleWeek={toggleAlternationWeek}
+        />
+      </div>
 
-      <div className="overflow-hidden rounded-xl border border-border bg-white shadow-[0_1px_2px_rgba(3,53,85,0.04)]">
-        <div
-          className="grid gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted"
-          style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}
-        >
+      <Card padding="none" className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div className="grid shrink-0 gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted" style={{ gridTemplateColumns: DAY_GRID_COLS }}>
           <div>תאריך</div>
           <div>יום</div>
           <div>שעות</div>
           <div></div>
         </div>
-        {days.map((d) => {
+        <div ref={tableScrollRef} className="min-h-0 flex-1 overflow-y-auto">
+        {days.map((d, idx) => {
           const iso = isoDate(d)
           const weekday = d.getDay()
           const rawWeekdayDefault = schedule.weekly_defaults[String((weekday + 6) % 7)] || {}
           const weekdayDefault = effectiveWeekdayDefault(rawWeekdayDefault, iso, schedule.alternation_anchor)
           const exception = schedule.exceptions[iso]
+          const isException = Boolean(exception)
           const isEditing = editingDate === iso
           const resolved = resolveDay(weekdayDefault, exception)
           const isToday = iso === todayIso
+          const isWeekStart = weekday === 0 && idx !== 0
+          const rowBg = resolved.closed ? 'bg-danger-bg' : isToday ? 'bg-primary/10' : ''
 
           return (
             <div
               key={iso}
               ref={isToday ? todayRowRef : null}
-              className={`grid gap-2 border-t border-border-subtle px-4.5 py-3 text-sm ${isToday ? 'bg-primary/10' : ''}`}
-              style={{ gridTemplateColumns: '100px 90px 1fr 90px' }}
+              className={`group grid gap-2 px-4.5 py-3 text-sm ${isWeekStart ? 'border-t-2 border-border' : 'border-t border-border-subtle'} ${rowBg}`}
+              style={{ gridTemplateColumns: DAY_GRID_COLS }}
             >
-              <div className={`tabular-nums ${isToday ? 'font-extrabold text-ink' : 'font-semibold'}`}>
+              <div className={`flex items-center gap-1.5 tabular-nums ${isToday ? 'font-extrabold text-ink' : 'font-semibold'}`}>
                 {d.getDate()}.{d.getMonth() + 1}
-                {isToday && <span className="mr-1.5 rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-white">היום</span>}
+                {isToday && <span className="rounded-full bg-primary px-1.5 py-0.5 text-2xs font-bold text-white">היום</span>}
+                {isException && <Badge tone="warning">חריגה</Badge>}
               </div>
               <div className={isToday ? 'font-bold text-ink' : 'text-ink-subtle'}>{HEBREW_WEEKDAYS[weekday]}</div>
               <div>
@@ -553,13 +650,12 @@ export default function MonthlyHours() {
                   </div>
                 )}
               </div>
-              <div>
-                <button
-                  onClick={() => setEditingDate(isEditing ? null : iso)}
-                  className="rounded-lg border border-border bg-surface px-2.5 py-1 text-2xs font-bold text-ink-muted hover:bg-border"
-                >
+              <div
+                className={`flex justify-end transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 ${isEditing ? 'opacity-100' : 'opacity-0'}`}
+              >
+                <Button size="xs" variant="secondary" onClick={() => setEditingDate(isEditing ? null : iso)}>
                   ערוך
-                </button>
+                </Button>
               </div>
               {isEditing && (
                 <DayEditor
@@ -578,7 +674,35 @@ export default function MonthlyHours() {
             </div>
           )
         })}
-      </div>
+        </div>
+      </Card>
+
+      {monthIsCurrent && canJumpToToday && (
+        // A floating pill rather than a routed-through-Button control — a
+        // fixed-position FAB is a different shape than an inline action and
+        // doesn't fit Button's inline-flex sizing contract, but it reuses
+        // the same dark/white token pairing as Button's "dark" variant.
+        // Gated on canJumpToToday (see centerOffset) rather than a raw
+        // visibility check, so it never renders when clicking it would be a
+        // no-op — non-current month, today already centered, or today's row
+        // unreachable by centering (near the very top/bottom of the month).
+        <button
+          type="button"
+          onClick={() => {
+            const scroller = tableScrollRef.current
+            const rowEl = todayRowRef.current
+            if (!scroller || !rowEl) return
+            scroller.scrollTo({
+              top: scroller.scrollTop + centerOffset(scroller, rowEl),
+              behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            })
+          }}
+          className="fixed bottom-8 end-10 z-10 flex items-center gap-1.5 rounded-full bg-ink px-4 py-2.5 text-xs font-bold text-white shadow-lg hover:bg-ink-hover"
+        >
+          <Icon name="calendar" className="h-3.5 w-3.5" />
+          חזור להיום
+        </button>
+      )}
     </div>
   )
 }

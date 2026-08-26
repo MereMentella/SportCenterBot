@@ -9,6 +9,11 @@ import Button from './Button'
 // seconds (an armed delete button shouldn't stay armed indefinitely while
 // the user does something else), and Escape disarms it.
 
+// variant is the resting-state button (danger for a destructive action like
+// delete); the confirm-step button darkens to a matching solid automatically
+// unless a non-destructive variant needs its own (e.g. reopening isn't red).
+const CONFIRM_VARIANT = { danger: 'dangerSolid', secondary: 'dark' }
+
 export default function ConfirmButton({
   onConfirm,
   disabled,
@@ -17,6 +22,7 @@ export default function ConfirmButton({
   size = 'xs',
   icon,
   title,
+  variant = 'danger',
 }) {
   const [confirming, setConfirming] = useState(false)
   const timerRef = useRef(null)
@@ -37,7 +43,7 @@ export default function ConfirmButton({
       <div className="flex shrink-0 items-center gap-1">
         <Button
           size={size}
-          variant="dangerSolid"
+          variant={CONFIRM_VARIANT[variant] || 'dark'}
           onClick={() => {
             setConfirming(false)
             onConfirm()
@@ -58,7 +64,7 @@ export default function ConfirmButton({
   return (
     <Button
       size={size}
-      variant="danger"
+      variant={variant}
       icon={icon}
       square={iconOnly}
       title={title}

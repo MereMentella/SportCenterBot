@@ -3,9 +3,6 @@ import Icon from './ui/Icon'
 export default function Sidebar({ activeSection, onSelect, navItems }) {
   return (
     <div className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto bg-sidebar-bg p-3">
-      <div className="px-2.5 pb-2 text-2xs font-bold tracking-wide text-sidebar-text/55">
-        תפריט ניהול
-      </div>
       {navItems.map((item) => {
         const active = item.id === activeSection
         return (

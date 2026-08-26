@@ -806,6 +806,23 @@ class ComplaintColorRulePatch(BaseModel):
     conditions: list[ComplaintColorCondition]
 
 
+@app.post("/api/complaints/colors/rules")
+async def create_complaint_color_rule(body: ComplaintColorRulePatch):
+    if body.color not in complaint_colors.COLORS:
+        raise HTTPException(status_code=400, detail=f"color must be one of {complaint_colors.COLORS}")
+    if not body.conditions:
+        raise HTTPException(status_code=400, detail="conditions must not be empty")
+    conditions = [c.model_dump() for c in body.conditions]
+    for c in conditions:
+        if c["op"] not in complaint_colors.OPS:
+            raise HTTPException(status_code=400, detail=f"op must be one of {complaint_colors.OPS}")
+    data = complaint_colors.load()
+    rule = complaint_colors.new_rule(body.color, body.label, conditions)
+    data["rules"].append(rule)
+    complaint_colors.save(data)
+    return rule
+
+
 @app.patch("/api/complaints/colors/rules/{rule_id}")
 async def update_complaint_color_rule(rule_id: str, body: ComplaintColorRulePatch):
     data = complaint_colors.load()

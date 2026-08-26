@@ -3,7 +3,12 @@ import { createNotice, deleteNotice, getNotices, updateNotice } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
 import { Textarea } from '../ui/Input'
+import Alert from '../ui/Alert'
+import Badge from '../ui/Badge'
+import Button from '../ui/Button'
+import Card from '../ui/Card'
 import ConfirmButton from '../ui/ConfirmButton'
+import Input from '../ui/Input'
 
 function formatExpiry(iso) {
   const [y, m, d] = iso.split('-')
@@ -22,29 +27,15 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
   }, [Boolean(suggestion)])
 
   return (
-    <div
-      ref={ref}
-      className="rounded-xl border-[1.5px] bg-white px-5 py-4.5 shadow-[0_1px_2px_rgba(3,53,85,0.04)]"
-      style={{ borderColor: suggestion ? SUGGESTION_COLOR : notice.active ? 'var(--color-primary)' : 'var(--color-border)' }}
-    >
+    <Card ref={ref} accent={suggestion ? 'suggestion' : notice.active ? 'primary' : null}>
       <div className="flex items-start justify-between gap-4">
         <div className="flex-1">
           <div className="mb-1.5 flex items-center gap-2">
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-2xs font-bold ${
-                notice.active ? 'bg-success-bg text-success' : 'bg-border-subtle text-ink-subtle'
-              }`}
-            >
-              {notice.active ? 'פעיל' : 'לא פעיל'}
-            </span>
+            <Badge tone={notice.active ? 'success' : 'neutral'}>{notice.active ? 'פעיל' : 'לא פעיל'}</Badge>
             <span className="text-2xs text-ink-subtle tabular-nums">
               עודכן: {notice.created_at}
             </span>
-            {notice.expires_on && (
-              <span className="rounded-full bg-border-subtle px-2.5 py-0.5 text-2xs font-bold text-ink-subtle tabular-nums">
-                עד {formatExpiry(notice.expires_on)}
-              </span>
-            )}
+            {notice.expires_on && <Badge tone="neutral">עד {formatExpiry(notice.expires_on)}</Badge>}
           </div>
           {editing ? (
             <div className="flex flex-col gap-2">
@@ -57,20 +48,13 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
               />
               <label className="flex items-center gap-2 text-xs text-ink-subtle">
                 תפוגה אוטומטית (אופציונלי):
-                <input
-                  type="date"
-                  value={draftExpiry}
-                  onChange={(e) => setDraftExpiry(e.target.value)}
-                  className="rounded-md border border-border px-2 py-1 text-xs"
-                />
+                <span className="w-36">
+                  <Input type="date" size="xs" value={draftExpiry} onChange={(e) => setDraftExpiry(e.target.value)} />
+                </span>
                 {draftExpiry && (
-                  <button
-                    type="button"
-                    onClick={() => setDraftExpiry('')}
-                    className="text-ink-faint underline hover:text-ink-subtle"
-                  >
+                  <Button variant="ghost" size="xs" className="underline" onClick={() => setDraftExpiry('')}>
                     נקה
-                  </button>
+                  </Button>
                 )}
               </label>
             </div>
@@ -79,33 +63,24 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
           )}
         </div>
         <div className="flex shrink-0 flex-col items-end gap-2">
-          <button
-            onClick={() => onToggle(notice)}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-bold ${
-              notice.active
-                ? 'border border-border bg-surface text-ink-muted hover:bg-border'
-                : 'bg-primary text-white hover:bg-primary-hover'
-            }`}
-          >
+          <Button size="sm" variant={notice.active ? 'secondary' : 'primary'} onClick={() => onToggle(notice)}>
             {notice.active ? 'השבת' : 'הפעל'}
-          </button>
+          </Button>
           {editing ? (
-            <button
+            <Button
+              size="sm"
+              variant="dark"
               onClick={() => {
                 onEdit(notice, draft, draftExpiry)
                 setEditing(false)
               }}
-              className="rounded-lg bg-ink px-3.5 py-1.5 text-xs font-bold text-white"
             >
               שמור
-            </button>
+            </Button>
           ) : (
-            <button
-              onClick={() => setEditing(true)}
-              className="rounded-lg border border-border bg-surface px-3.5 py-1.5 text-xs font-bold text-ink-muted hover:bg-border"
-            >
+            <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>
               ערוך
-            </button>
+            </Button>
           )}
           <ConfirmButton size="sm" onConfirm={() => onDelete(notice)} title="מחק הודעה לצמיתות" />
         </div>
@@ -116,10 +91,13 @@ function NoticeCard({ notice, onToggle, onEdit, onDelete, suggestion }) {
           <SuggestionControls {...suggestion} />
         </div>
       )}
-    </div>
+    </Card>
   )
 }
 
+// Dashed-border "not yet real" treatment, intentionally not a <Card> — same
+// pattern as Complaints.jsx's GhostComplaintCard, kept consistent app-wide:
+// dashed always means "this is a proposal," which Card has no variant for.
 function GhostNoticeCard({ proposal, pending }) {
   const ref = useRef(null)
   useEffect(() => scrollToAnchor(ref.current), [])
@@ -217,21 +195,18 @@ export default function SpecialInstructions() {
     <div>
       <div className="mb-1 flex items-center justify-between">
         <h1 className="m-0 text-2xl font-extrabold">הודעות מיוחדות</h1>
-        <button
-          onClick={() => setAdding((v) => !v)}
-          className="rounded-lg bg-primary px-4 py-2.5 text-sm font-bold text-white hover:bg-primary-hover"
-        >
-          + הודעה חדשה
-        </button>
+        <Button variant="primary" icon="plus" onClick={() => setAdding((v) => !v)}>
+          הודעה חדשה
+        </Button>
       </div>
       <p className="m-0 mb-5 text-sm text-ink-muted">
         הודעות פעילות גוברות על כל תוכן אחר במאגר הידע — הבוט מציית להן באופן מוחלט (למשל: מגרש סגור לשיפוצים, מצב חירום).
       </p>
-      {error && <div className="mb-3 text-sm text-danger">{error}</div>}
-      {note && <div className="mb-3 rounded-lg bg-primary-subtle px-3 py-2 text-sm text-primary">{note}</div>}
+      {error && <Alert tone="danger" onDismiss={() => setError(null)} className="mb-3">{error}</Alert>}
+      {note && <Alert tone="primary" onDismiss={() => setNote(null)} className="mb-3">{note}</Alert>}
 
       {adding && (
-        <div className="mb-4 rounded-xl border-[1.5px] border-primary bg-white p-4">
+        <Card accent="primary" padding="md" className="mb-4 border-[1.5px]">
           <Textarea
             rows={1}
             autoFocus
@@ -242,29 +217,26 @@ export default function SpecialInstructions() {
           />
           <label className="mt-2 flex items-center gap-2 text-xs text-ink-subtle">
             תפוגה אוטומטית (אופציונלי — למשל הודעה שרלוונטית רק עד תאריך מסוים):
-            <input
-              type="date"
-              value={draftExpiry}
-              onChange={(e) => setDraftExpiry(e.target.value)}
-              className="rounded-md border border-border px-2 py-1 text-xs"
-            />
+            <span className="w-36">
+              <Input type="date" size="xs" value={draftExpiry} onChange={(e) => setDraftExpiry(e.target.value)} />
+            </span>
           </label>
           <div className="mt-2 flex gap-2">
-            <button onClick={handleAdd} className="rounded-lg bg-ink px-4 py-2 text-sm font-bold text-white">
+            <Button variant="dark" onClick={handleAdd}>
               פרסם הודעה
-            </button>
-            <button
+            </Button>
+            <Button
+              variant="secondary"
               onClick={() => {
                 setAdding(false)
                 setDraft('')
                 setDraftExpiry('')
               }}
-              className="rounded-lg border border-border px-4 py-2 text-sm font-bold text-ink-subtle"
             >
               ביטול
-            </button>
+            </Button>
           </div>
-        </div>
+        </Card>
       )}
 
       <div className="flex flex-col gap-3">

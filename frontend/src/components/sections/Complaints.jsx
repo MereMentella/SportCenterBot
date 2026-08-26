@@ -1,12 +1,13 @@
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import {
   getComplaints, getComplaintMonths, updateComplaint, updateComplaintFields,
-  createComplaint, deleteComplaint, getComplaintColors, deleteComplaintColorRule,
+  createComplaint, deleteComplaint, getComplaintColors, createComplaintColorRule, deleteComplaintColorRule,
   setComplaintColor, updateComplaintColorRule,
 } from '../../api'
 import { usePendingProposal, scrollToAnchor } from '../../PendingProposalContext'
 import { consumeComplaintsPrefetch } from '../../complaintsPrefetch'
 import SuggestionControls, { SuggestionDiff, SUGGESTION_BG, SUGGESTION_BORDER, SUGGESTION_COLOR } from '../SuggestionControls'
+import Alert from '../ui/Alert'
 import Badge from '../ui/Badge'
 import Button from '../ui/Button'
 import Card from '../ui/Card'
@@ -72,15 +73,17 @@ function conditionMatches(complaint, cond) {
   return cond.op === 'equals' ? field === value : field.includes(value)
 }
 
+// Returns {color, reason} — reason is shown as a tooltip on the row's color
+// dot, since a colored row otherwise gives no way to find out why.
 function resolveRowColor(complaint, colors) {
-  if (!colors) return null
+  if (!colors) return { color: null, reason: null }
   const manual = colors.manual?.[complaint.month_tab]?.[String(complaint.row)]
-  if (manual) return manual
+  if (manual) return { color: manual, reason: 'צביעה ידנית' }
   for (let i = colors.rules.length - 1; i >= 0; i--) {
     const rule = colors.rules[i]
-    if (rule.conditions.every((c) => conditionMatches(complaint, c))) return rule.color
+    if (rule.conditions.every((c) => conditionMatches(complaint, c))) return { color: rule.color, reason: rule.label }
   }
-  return null
+  return { color: null, reason: null }
 }
 
 // Literal class-name strings, not a template interpolation — Tailwind v4's
@@ -224,9 +227,8 @@ function ColorActionBanner({ proposal, pending }) {
 // small removable chip. Reuses ROW_COLOR_CLASS (defined below, module
 // scope) rather than a dynamic `bg-row-${color}` string for the same
 // Tailwind-tree-shaking reason noted there.
-function ColorRulesStrip({ rules, onRemoved, onError }) {
+function ColorRulesStrip({ rules, onEdit, onCreate, onRemoved, onError }) {
   const [removingId, setRemovingId] = useState(null)
-  if (!rules || rules.length === 0) return null
 
   async function handleRemove(rule) {
     setRemovingId(rule.id)
@@ -241,12 +243,14 @@ function ColorRulesStrip({ rules, onRemoved, onError }) {
 
   return (
     <div className="mb-3 flex flex-wrap items-center gap-1.5">
-      {rules.map((rule) => (
+      {(rules || []).map((rule) => (
         <span
           key={rule.id}
           className={`${ROW_COLOR_CLASS[rule.color] || ''} inline-flex items-center gap-1.5 rounded-full border border-border-subtle px-2.5 py-1 text-2xs font-semibold text-ink`}
         >
-          {rule.label}
+          <button type="button" onClick={() => onEdit(rule.id)} className="hover:underline" title="ערוך כלל צביעה">
+            {rule.label}
+          </button>
           <button
             type="button"
             disabled={removingId === rule.id}
@@ -258,6 +262,14 @@ function ColorRulesStrip({ rules, onRemoved, onError }) {
           </button>
         </span>
       ))}
+      <button
+        type="button"
+        onClick={onCreate}
+        className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2.5 py-1 text-2xs font-semibold text-ink-subtle hover:border-primary hover:text-primary"
+      >
+        <Icon name="plus" className="h-2.5 w-2.5" />
+        כלל חדש
+      </button>
     </div>
   )
 }
@@ -415,9 +427,26 @@ function TriageActions({ complaint, onAction }) {
   )
 }
 
-function RowActions({ isExpanded, onToggleEdit, onDuplicate, onDelete }) {
+// Actions are hidden until the row is hovered or one of them holds keyboard
+// focus (focus-within, not just hover — a hover-only reveal would make them
+// keyboard-unreachable, see ui-guidelines "Hover vs Tap"). Forced visible
+// while the row's own edit panel is open, since the user is mid-action on it.
+function RowActions({ isExpanded, isResolved, onToggleEdit, onDuplicate, onReopen, onDelete }) {
   return (
-    <div className="flex items-center justify-end gap-1">
+    <div
+      className={`flex items-center justify-end gap-1 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 ${isExpanded ? 'opacity-100' : 'opacity-0'}`}
+    >
+      {isResolved && (
+        <ConfirmButton
+          variant="secondary"
+          icon="refresh"
+          label=""
+          size="xs"
+          title="פתח מחדש"
+          confirmLabel="לפתוח מחדש?"
+          onConfirm={onReopen}
+        />
+      )}
       <Button
         variant="ghost"
         size="xs"
@@ -434,14 +463,22 @@ function RowActions({ isExpanded, onToggleEdit, onDuplicate, onDelete }) {
   )
 }
 
-function ComplaintRow({ complaint: c, isExpanded, onToggleExpand, onAction, onDuplicate, onDelete, onSaved, onError, suggestion, pending }) {
+function ComplaintRow({ complaint: c, isExpanded, onToggleExpand, onAction, onDuplicate, onDelete, onReopen, onSaved, onError, suggestion, pending }) {
   const status = c._status
   return (
     <div
-      className={`grid items-center gap-2 border-t border-border-subtle px-4.5 py-3 text-sm ${c._color ? ROW_COLOR_CLASS[c._color] : 'hover:bg-surface-raised'}`}
+      className={`group grid items-center gap-2 border-t border-border-subtle px-4.5 py-3 text-sm ${c._color ? ROW_COLOR_CLASS[c._color] : 'hover:bg-surface-raised'}`}
       style={{ gridTemplateColumns: GRID_COLS }}
     >
-      <div className="font-semibold">{c.customer_name || '—'}</div>
+      <div className="flex min-w-0 items-center gap-1.5 font-semibold">
+        {c._color && (
+          <span
+            className={`h-2.5 w-2.5 shrink-0 rounded-full border border-border-subtle ${ROW_COLOR_CLASS[c._color] || ''}`}
+            title={c._colorReason || undefined}
+          />
+        )}
+        <span className="truncate">{c.customer_name || '—'}</span>
+      </div>
       <div className="text-ink-subtle tabular-nums">{c.customer_phone || '—'}</div>
       <div className="flex items-center gap-1.5">
         <span className="h-1.75 w-1.75 rounded-full" style={{ background: TOPIC_COLOR[c.topic] || 'var(--color-ink-faint)' }} />
@@ -471,10 +508,77 @@ function ComplaintRow({ complaint: c, isExpanded, onToggleExpand, onAction, onDu
           <TriageActions complaint={c} onAction={onAction} />
         )}
       </div>
-      <RowActions isExpanded={isExpanded} onToggleEdit={onToggleExpand} onDuplicate={onDuplicate} onDelete={onDelete} />
+      <RowActions
+        isExpanded={isExpanded}
+        isResolved={Boolean(c.resolution)}
+        onToggleEdit={onToggleExpand}
+        onDuplicate={onDuplicate}
+        onReopen={onReopen}
+        onDelete={onDelete}
+      />
       {isExpanded && <ComplaintEditPanel complaint={c} onClose={onToggleExpand} onSaved={onSaved} onError={onError} />}
       {suggestion && <ComplaintSuggestion proposal={suggestion} pending={pending} />}
     </div>
+  )
+}
+
+const STATUS_FILTER_OPTIONS = [
+  { key: 'all', label: 'הכל' },
+  { key: 'open', label: STATUS_LABEL.open },
+  { key: 'assigned', label: STATUS_LABEL.assigned },
+  { key: 'handled', label: STATUS_LABEL.handled },
+  { key: 'dismissed', label: STATUS_LABEL.dismissed },
+]
+
+// Replaces the old status <Select> — current workload should be legible on
+// arrival at a reception desk, not hidden behind a dropdown.
+function StatusFilterTiles({ counts, active, onChange }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {STATUS_FILTER_OPTIONS.map((opt) => (
+        <button
+          key={opt.key}
+          type="button"
+          onClick={() => onChange(opt.key)}
+          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+            active === opt.key
+              ? 'border-primary bg-primary-subtle text-primary'
+              : 'border-border-subtle bg-surface-raised text-ink-subtle hover:border-border hover:text-ink'
+          }`}
+        >
+          {opt.label}
+          <span className="tabular-nums">{counts[opt.key] || 0}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+// Loading placeholder for both the first paint and a month switch that
+// hasn't backfilled yet — replaces two different bare-text states with one
+// shape that matches the real table, so nothing jumps when data lands.
+function SkeletonRow() {
+  return (
+    <div className="grid items-center gap-2 border-t border-border-subtle px-4.5 py-3" style={{ gridTemplateColumns: GRID_COLS }}>
+      {Array.from({ length: 7 }).map((_, i) => (
+        <div key={i} className="h-3.5 animate-pulse rounded bg-surface-sunken" />
+      ))}
+    </div>
+  )
+}
+
+function ComplaintsSkeleton() {
+  return (
+    <Card padding="none" className="overflow-hidden">
+      <div className="grid items-center gap-2 bg-surface px-4.5 py-3" style={{ gridTemplateColumns: GRID_COLS }}>
+        {Array.from({ length: 7 }).map((_, i) => (
+          <div key={i} className="h-2.5 w-10 animate-pulse rounded bg-surface-sunken" />
+        ))}
+      </div>
+      {Array.from({ length: 6 }).map((_, i) => (
+        <SkeletonRow key={i} />
+      ))}
+    </Card>
   )
 }
 
@@ -730,11 +834,13 @@ function RuleEditForm({ rule, saving, onSave, onCancel }) {
   )
 }
 
-function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
-  const [editingId, setEditingId] = useState(null)
+function RulesManagerDialog({ rules, initialMode = 'list', initialRuleId = null, onClose, onChanged, onError }) {
+  const [mode, setMode] = useState(initialMode)
+  const [editingId, setEditingId] = useState(initialRuleId)
   const [saving, setSaving] = useState(false)
   const [deletingId, setDeletingId] = useState(null)
   const editingRule = rules.find((r) => r.id === editingId)
+  const showForm = mode === 'edit' || mode === 'create'
 
   async function handleDelete(rule) {
     setDeletingId(rule.id)
@@ -752,7 +858,20 @@ function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
     setSaving(true)
     try {
       await updateComplaintColorRule(editingId, patch)
-      setEditingId(null)
+      setMode('list')
+      onChanged()
+    } catch (e) {
+      onError(e.message)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function handleCreate(patch) {
+    setSaving(true)
+    try {
+      await createComplaintColorRule(patch)
+      setMode('list')
       onChanged()
     } catch (e) {
       onError(e.message)
@@ -763,14 +882,26 @@ function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
 
   return (
     <Dialog
-      title={editingRule ? 'עריכת כלל צביעה' : 'כללי צביעה פעילים'}
-      onCancel={editingRule ? () => setEditingId(null) : onClose}
-      footer={editingRule ? <></> : <Button size="md" variant="secondary" onClick={onClose}>סגור</Button>}
+      title={mode === 'create' ? 'כלל צביעה חדש' : mode === 'edit' ? 'עריכת כלל צביעה' : 'כללי צביעה פעילים'}
+      onCancel={showForm ? () => setMode('list') : onClose}
+      footer={showForm ? <></> : <Button size="md" variant="secondary" onClick={onClose}>סגור</Button>}
     >
-      {editingRule ? (
-        <RuleEditForm rule={editingRule} saving={saving} onSave={handleSaveEdit} onCancel={() => setEditingId(null)} />
+      {mode === 'create' ? (
+        <RuleEditForm
+          rule={{ color: 'blue', label: '', conditions: [{ ...EMPTY_CONDITION }] }}
+          saving={saving}
+          onSave={handleCreate}
+          onCancel={() => setMode('list')}
+        />
+      ) : mode === 'edit' && editingRule ? (
+        <RuleEditForm rule={editingRule} saving={saving} onSave={handleSaveEdit} onCancel={() => setMode('list')} />
       ) : rules.length === 0 ? (
-        <p className="m-0 text-sm text-ink-subtle">אין כללי צביעה פעילים כרגע. כללים נוצרים דרך סוכן הפעולות.</p>
+        <div>
+          <p className="m-0 mb-3 text-sm text-ink-subtle">אין כללי צביעה פעילים כרגע.</p>
+          <Button size="sm" variant="dashed" icon="plus" onClick={() => setMode('create')}>
+            כלל חדש
+          </Button>
+        </div>
       ) : (
         <div className="flex flex-col gap-2">
           {rules.map((rule) => (
@@ -780,7 +911,16 @@ function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
                 <div className="truncate text-sm font-semibold text-ink">{rule.label}</div>
                 <div className="truncate text-2xs text-ink-subtle">{rule.conditions.map(conditionLabel).join(' וגם ')}</div>
               </div>
-              <Button size="xs" variant="ghost" square title="ערוך" onClick={() => setEditingId(rule.id)}>
+              <Button
+                size="xs"
+                variant="ghost"
+                square
+                title="ערוך"
+                onClick={() => {
+                  setEditingId(rule.id)
+                  setMode('edit')
+                }}
+              >
                 <Icon name="pencil" className="h-3.5 w-3.5" />
               </Button>
               <ConfirmButton
@@ -793,6 +933,9 @@ function RulesManagerDialog({ rules, onClose, onChanged, onError }) {
               />
             </div>
           ))}
+          <Button size="sm" variant="dashed" icon="plus" className="mt-1" onClick={() => setMode('create')}>
+            כלל חדש
+          </Button>
         </div>
       )}
     </Dialog>
@@ -809,7 +952,7 @@ export default function Complaints() {
   const [expandedId, setExpandedId] = useState(null)
   const [duplicating, setDuplicating] = useState(null)
   const [creating, setCreating] = useState(false)
-  const [managingRules, setManagingRules] = useState(false)
+  const [rulesDialog, setRulesDialog] = useState(null) // null | { mode: 'list'|'edit'|'create', ruleId? }
   const [error, setError] = useState(null)
   const [yearLoaded, setYearLoaded] = useState(false)
   const [colors, setColors] = useState(null)
@@ -885,7 +1028,11 @@ export default function Complaints() {
   // Recomputed only when rows or colors change, so typing never re-normalizes
   // the whole list on every keystroke.
   const indexed = useMemo(
-    () => (rows || []).map((c) => ({ ...c, _status: statusOf(c), _hay: buildHaystack(c), _color: resolveRowColor(c, colors) })),
+    () =>
+      (rows || []).map((c) => {
+        const { color, reason } = resolveRowColor(c, colors)
+        return { ...c, _status: statusOf(c), _hay: buildHaystack(c), _color: color, _colorReason: reason }
+      }),
     [rows, colors]
   )
 
@@ -903,11 +1050,21 @@ export default function Complaints() {
 
   const scoped = useMemo(() => (term ? indexed : indexed.filter((c) => c.month_key === monthKey)), [term, indexed, monthKey])
 
-  const filtered = useMemo(() => {
-    let out = term ? scoped.filter((c) => c._hay.includes(term)) : scoped
-    if (statusFilter !== 'all') out = out.filter((c) => c._status === statusFilter)
-    return out
-  }, [scoped, term, statusFilter])
+  // Split from the status filter so stat-tile counts reflect the search
+  // scope regardless of which tile is active — clicking "טופל" shouldn't
+  // change what "פתוח"'s own count reads.
+  const searchFiltered = useMemo(() => (term ? scoped.filter((c) => c._hay.includes(term)) : scoped), [scoped, term])
+
+  const filtered = useMemo(
+    () => (statusFilter !== 'all' ? searchFiltered.filter((c) => c._status === statusFilter) : searchFiltered),
+    [searchFiltered, statusFilter]
+  )
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: searchFiltered.length, open: 0, assigned: 0, handled: 0, dismissed: 0 }
+    for (const c of searchFiltered) counts[c._status] = (counts[c._status] || 0) + 1
+    return counts
+  }, [searchFiltered])
 
   const monthLabel = useMemo(() => {
     const m = new Map()
@@ -930,9 +1087,7 @@ export default function Complaints() {
       .map(([key, items]) => ({ key, items, label: monthLabel.get(key) || key }))
   }, [term, filtered, monthKey, monthLabel])
 
-  // Against the unfiltered scope so the header count doesn't jitter while typing.
-  const unfilteredCount = term ? indexed.length : indexed.filter((c) => c.month_key === monthKey).length
-  const filtersActive = Boolean(term) || statusFilter !== 'all'
+  const unfilteredCount = scoped.length
 
   function clearFilters() {
     setSearch('')
@@ -942,6 +1097,15 @@ export default function Complaints() {
   async function handleAction(complaint, action) {
     try {
       await updateComplaint(complaint.row, { action }, complaint.month_key)
+      refresh()
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
+  async function handleReopen(complaint) {
+    try {
+      await updateComplaintFields(complaint.row, { resolution: '', resolved_date: '' }, complaint.month_key)
       refresh()
     } catch (e) {
       setError(e.message)
@@ -992,10 +1156,20 @@ export default function Complaints() {
       </div>
       <p className="m-0 mb-4 text-sm text-ink-muted">פניות שנרשמו על ידי הבוט מפניות חברים, ישירות מגיליון פניות ציבור החי.</p>
 
-      <ColorRulesStrip rules={colors?.rules} onRemoved={refresh} onError={setError} />
+      <ColorRulesStrip
+        rules={colors?.rules}
+        onEdit={(ruleId) => setRulesDialog({ mode: 'edit', ruleId })}
+        onCreate={() => setRulesDialog({ mode: 'create' })}
+        onRemoved={refresh}
+        onError={setError}
+      />
 
-      {error && <div className="mb-3 text-sm text-danger">{error}</div>}
-      {!rows && !error && <div className="text-sm text-ink-subtle">טוען פניות...</div>}
+      {error && (
+        <Alert tone="danger" onDismiss={() => setError(null)} className="mb-3">
+          {error}
+        </Alert>
+      )}
+      {!rows && !error && <ComplaintsSkeleton />}
 
       {rows && rows.length > 0 && (
         <div className="mb-3 flex flex-col gap-2 sm:flex-row">
@@ -1020,28 +1194,16 @@ export default function Complaints() {
               </option>
             ))}
           </Select>
-          <Select size="sm" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="all">כל הסטטוסים</option>
-            <option value="open">פתוח</option>
-            <option value="assigned">בטיפול</option>
-            <option value="handled">טופל</option>
-            <option value="dismissed">נדחה</option>
-          </Select>
-          <Button
-            size="sm"
-            variant="secondary"
-            square
-            icon="tag"
-            title="ניהול כללי צביעה"
-            onClick={() => setManagingRules(true)}
-          />
+          <Button size="sm" variant="secondary" icon="tag" onClick={() => setRulesDialog({ mode: 'list' })}>
+            כללי צביעה
+          </Button>
         </div>
       )}
 
       {rows && rows.length > 0 && (monthDataReady || term) && (
-        <div className="mb-3 text-xs text-ink-subtle">
-          {unfilteredCount} פניות{term ? ' בכל החודשים' : ''}
-          {filtersActive && ` · ${filtered.length} מתוך ${unfilteredCount}`}
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <StatusFilterTiles counts={statusCounts} active={statusFilter} onChange={setStatusFilter} />
+          {term && <span className="text-2xs text-ink-faint">החיפוש חוצה את כל החודשים</span>}
         </div>
       )}
 
@@ -1061,23 +1223,21 @@ export default function Complaints() {
         </div>
       )}
 
-      {rows && !term && !monthDataReady && (
-        <div className="flex items-center justify-center gap-2 py-16 text-sm text-ink-subtle">
-          <Icon name="refresh" className="h-4 w-4 animate-spin" />
-          טוען חודש...
-        </div>
-      )}
+      {rows && !term && !monthDataReady && <ComplaintsSkeleton />}
 
       {rows && rows.length > 0 && !term && monthDataReady && unfilteredCount === 0 && (
-        <div className="rounded-xl border border-dashed border-border py-16 text-center">
-          <p className="m-0 mb-1 text-sm text-ink-subtle">אין פניות בחודש זה.</p>
-          <p className="m-0 text-xs text-ink-faint">נסו חודש אחר, או חפשו בכל החודשים.</p>
+        <div className="rounded-xl border border-dashed border-border py-24 text-center">
+          <Icon name="calendar" className="mx-auto mb-3 h-8 w-8 text-ink-faint" />
+          <p className="m-0 mb-1 text-sm font-bold text-ink">אין פניות בחודש זה</p>
+          <p className="m-0 text-sm text-ink-subtle">נסו חודש אחר, או חפשו בכל החודשים.</p>
         </div>
       )}
 
       {rows && rows.length > 0 && (term || unfilteredCount > 0) && filtered.length === 0 && (
-        <div className="py-16 text-center">
-          <p className="m-0 mb-3 text-sm text-ink-subtle">לא נמצאו פניות תואמות.</p>
+        <div className="rounded-xl border border-dashed border-border py-16 text-center">
+          <Icon name="search" className="mx-auto mb-3 h-8 w-8 text-ink-faint" />
+          <p className="m-0 mb-1 text-sm font-bold text-ink">לא נמצאו פניות תואמות</p>
+          <p className="m-0 mb-4 text-sm text-ink-subtle">נסו לשנות את החיפוש או הסינון.</p>
           <Button variant="ghost" size="sm" onClick={clearFilters}>
             נקה סינון
           </Button>
@@ -1085,50 +1245,53 @@ export default function Complaints() {
       )}
 
       {rows && filtered.length > 0 && (
-        <Card padding="none" className="overflow-hidden">
-          <div
-            className="grid items-center gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted"
-            style={{ gridTemplateColumns: GRID_COLS }}
-          >
-            <div>שם</div>
-            <div>טלפון</div>
-            <div>תחום</div>
-            <div>פירוט</div>
-            <div>סטטוס</div>
-            <div>טיפול</div>
-            <div />
-          </div>
-          {groups.map((group) => (
-            <div key={group.key || 'current'}>
-              {group.label && <MonthGroupHeader label={group.label} count={group.items.length} />}
-              {group.items.map((c) => {
-                const id = `${c.month_key}:${c.row}`
-                const isExpanded = expandedId === id
-                const isAnchored =
-                  proposal?.anchor?.kind === 'complaint' &&
-                  proposal.anchor.row === c.row &&
-                  (proposal.anchor.month_tab ?? currentTab) === c.month_tab
-                return (
-                  <ComplaintRow
-                    key={id}
-                    complaint={c}
-                    isExpanded={isExpanded}
-                    onToggleExpand={() => setExpandedId(isExpanded ? null : id)}
-                    onAction={handleAction}
-                    onDuplicate={() => setDuplicating(c)}
-                    onDelete={() => handleDelete(c)}
-                    onSaved={() => {
-                      refresh()
-                      setExpandedId(null)
-                    }}
-                    onError={setError}
-                    suggestion={isAnchored ? proposal : null}
-                    pending={pending}
-                  />
-                )
-              })}
+        <Card padding="none" className="overflow-x-auto">
+          <div style={{ minWidth: '960px' }}>
+            <div
+              className="grid items-center gap-2 bg-surface px-4.5 py-3 text-2xs font-bold text-ink-muted"
+              style={{ gridTemplateColumns: GRID_COLS }}
+            >
+              <div>שם</div>
+              <div>טלפון</div>
+              <div>תחום</div>
+              <div>פירוט</div>
+              <div>סטטוס</div>
+              <div>טיפול</div>
+              <div />
             </div>
-          ))}
+            {groups.map((group) => (
+              <div key={group.key || 'current'}>
+                {group.label && <MonthGroupHeader label={group.label} count={group.items.length} />}
+                {group.items.map((c) => {
+                  const id = `${c.month_key}:${c.row}`
+                  const isExpanded = expandedId === id
+                  const isAnchored =
+                    proposal?.anchor?.kind === 'complaint' &&
+                    proposal.anchor.row === c.row &&
+                    (proposal.anchor.month_tab ?? currentTab) === c.month_tab
+                  return (
+                    <ComplaintRow
+                      key={id}
+                      complaint={c}
+                      isExpanded={isExpanded}
+                      onToggleExpand={() => setExpandedId(isExpanded ? null : id)}
+                      onAction={handleAction}
+                      onDuplicate={() => setDuplicating(c)}
+                      onReopen={() => handleReopen(c)}
+                      onDelete={() => handleDelete(c)}
+                      onSaved={() => {
+                        refresh()
+                        setExpandedId(null)
+                      }}
+                      onError={setError}
+                      suggestion={isAnchored ? proposal : null}
+                      pending={pending}
+                    />
+                  )
+                })}
+              </div>
+            ))}
+          </div>
         </Card>
       )}
 
@@ -1140,8 +1303,15 @@ export default function Complaints() {
         <CreateDialog monthKey={currentMonthKey} onClose={() => setCreating(false)} onDone={handleCreateDone} onError={setError} />
       )}
 
-      {managingRules && (
-        <RulesManagerDialog rules={colors?.rules || []} onClose={() => setManagingRules(false)} onChanged={refresh} onError={setError} />
+      {rulesDialog && (
+        <RulesManagerDialog
+          rules={colors?.rules || []}
+          initialMode={rulesDialog.mode}
+          initialRuleId={rulesDialog.ruleId}
+          onClose={() => setRulesDialog(null)}
+          onChanged={refresh}
+          onError={setError}
+        />
       )}
     </div>
   )
