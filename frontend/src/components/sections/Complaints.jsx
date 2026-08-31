@@ -1072,11 +1072,20 @@ export default function Complaints() {
     return m
   }, [months])
 
+  // Newest complaint first, always. The Sheet is append-ordered, so its own
+  // row order is oldest-first — reading it straight through puts the newest
+  // entry at the bottom of the table. `row` is the real 1-indexed sheet row
+  // (sheets_write._rows_to_records), so descending row == newest first, and
+  // it stays deterministic where a date field would tie or be blank. Copy
+  // before sorting: when statusFilter is 'all', `filtered` is the same array
+  // reference as `searchFiltered`, which statusCounts also reads.
+  const byNewest = (items) => [...items].sort((a, b) => b.row - a.row)
+
   // Grouped by month with headers only while searching (results can span
   // every month then); a single unlabelled group otherwise, so one render
-  // path serves both.
+  // path serves both. Month groups are newest-month-first for the same reason.
   const groups = useMemo(() => {
-    if (!term) return [{ key: monthKey, label: null, items: filtered }]
+    if (!term) return [{ key: monthKey, label: null, items: byNewest(filtered) }]
     const byMonth = new Map()
     for (const c of filtered) {
       if (!byMonth.has(c.month_key)) byMonth.set(c.month_key, [])
@@ -1084,7 +1093,7 @@ export default function Complaints() {
     }
     return [...byMonth.entries()]
       .sort(([a], [b]) => (a < b ? 1 : -1))
-      .map(([key, items]) => ({ key, items, label: monthLabel.get(key) || key }))
+      .map(([key, items]) => ({ key, items: byNewest(items), label: monthLabel.get(key) || key }))
   }, [term, filtered, monthKey, monthLabel])
 
   const unfilteredCount = scoped.length
