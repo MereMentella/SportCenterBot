@@ -70,6 +70,13 @@ PROVIDER_SPECS = {
         # failing the whole request.
         "model": "openai/gpt-oss-120b",
     },
+    "openrouter": {
+        "env_key": "OPENROUTER_API_KEY",
+        "kind": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        # Used by L2 only, through L2_MODEL_PLAN (which names the model).
+        "model": None,
+    },
     "gemini": {
         "env_key": "GEMINI_API_KEY",
         "kind": "gemini",
@@ -95,6 +102,72 @@ PROVIDER_SPECS = {
         "model": "gemini-3.6-flash",
     },
 }
+
+# L2 member chat only (L3's agent keeps PROVIDER_SPECS' model). 2026-09-29,
+# Itay's call: 3.5-flash first, after 3.6-flash answered two live test turns
+# in a row with 503 "model is currently experiencing high demand". Each entry
+# is (provider, model, retries): a 503 gets that many retries on the same model after
+# a short pause, since these spikes are usually brief. Still failing, or out
+# of quota on every key, or timed out, the turn moves to the next model,
+# which has its own capacity and its own free-tier quota.
+# gemini-3-flash-preview (added the same day): while 3.5/3.6/3.7/3.8-flash
+# were all 503/504 at once, it answered in ~1.5s, and a real L2 exchange on
+# it (full prompt + KB + notices) gave today's hours, the narrow-first
+# pricing question and the soldier price from memory, all correct.
+# openrouter/openai/gpt-4.1-mini (added the same day, first in line): a
+# different company's servers, so a Gemini-wide capacity crunch like that
+# day's doesn't take L2 down with it. Paid per message (~$0.006 at the L2
+# prompt's size); OpenRouter's free models were tested and rejected that day
+# (29s-2min answers, an empty reply, and "rate-limited upstream" on the
+# rest). With no credit on the account it answers 402 in a fraction of a
+# second and the turn moves on to Gemini.
+L2_MODEL_PLAN = [
+    ("openrouter", "openai/gpt-4.1-mini", 0),
+    ("gemini", "gemini-3.5-flash", 1),
+    ("gemini", "gemini-3.6-flash", 0),
+    ("gemini", "gemini-3-flash-preview", 0),
+]
+_RETRY_PAUSE_SECONDS = 2
+# A model that just answered 5xx or timed out is tried last (and without its
+# retry) for this long, so only the first member after an outage waits out
+# the failing models, not every member.
+_MODEL_COOLDOWN_SECONDS = 180
+_model_cooldown_until = {}
+
+
+def _l2_plan_now():
+    now = time.monotonic()
+    with _cooldown_lock:
+        snapshot = dict(_model_cooldown_until)
+    ready = [(p, m, r) for p, m, r in L2_MODEL_PLAN if snapshot.get((p, m), 0.0) <= now]
+    cooling = [(p, m, 0) for p, m, r in L2_MODEL_PLAN if snapshot.get((p, m), 0.0) > now]
+    return ready + cooling
+
+
+def _cool_model(provider, model):
+    with _cooldown_lock:
+        _model_cooldown_until[(provider, model)] = time.monotonic() + _MODEL_COOLDOWN_SECONDS
+
+
+_l2_extra_providers_cache = None
+
+
+def _l2_extra_providers(present):
+    """Clients for the providers L2_MODEL_PLAN names beyond the shared chain
+    (openrouter, which L3 doesn't use), built once, and only for those with a
+    key in .env."""
+    global _l2_extra_providers_cache
+    if _l2_extra_providers_cache is None:
+        names = []
+        for p, _, _ in L2_MODEL_PLAN:
+            if p not in present and p not in names and _keys_for(PROVIDER_SPECS[p]):
+                names.append(p)
+        _l2_extra_providers_cache = configure(names) if names else []
+    return _l2_extra_providers_cache
+
+
+def _provider_of(label):
+    return label.split("#")[0]
 
 
 # --- failure handling ------------------------------------------------------
@@ -215,6 +288,10 @@ def _call_openai_compatible(client, spec, system_instruction, messages):
             + [{"role": "system", "content": _JSON_ONLY_REMINDER}]
         ),
         response_format={"type": "json_object"},
+        # An L2 reply (thinking + reply JSON) is well under this. Without a
+        # cap, OpenRouter reserves credit for the model's maximum (65,536
+        # tokens) and refuses the call on a small balance.
+        max_tokens=2048,
         timeout=30,
     )
     return resp.choices[0].message.content
@@ -474,7 +551,7 @@ class FallbackChatSession:
     already use, but tries each configured provider in order per turn."""
 
     def __init__(self, providers, system_instruction, response_schema, parse_reply):
-        self._providers = providers
+        self._providers = providers + _l2_extra_providers({_provider_of(p[0]) for p in providers})
         self._system_instruction = system_instruction
         self._response_schema = response_schema
         self._parse_reply = parse_reply
@@ -501,6 +578,33 @@ class FallbackChatSession:
         self._messages.append({"role": "user", "content": text})
 
         errors = []
+        for provider, model, retries in _l2_plan_now():
+            keys = [p for p in self._providers if _provider_of(p[0]) == provider]
+            if not keys:
+                continue
+            for attempt in range(1 + retries):
+                if attempt:
+                    time.sleep(_RETRY_PAUSE_SECONDS)
+                raw, failure = self._try_keys(keys, model, errors)
+                if raw is not None:
+                    return SimpleNamespace(text=raw)
+                if failure != 503:
+                    break
+            if failure in (503, "unavailable"):
+                _cool_model(provider, model)
+
+        # Drop the failed user turn, so resending the question doesn't leave it
+        # in the history twice (and turn_count() stays a whole number of turns).
+        self._messages.pop()
+        logger.error(f"L2: all providers failed — {' | '.join(errors)}")
+        raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+
+    def _try_keys(self, keys, model, errors):
+        """One pass over one provider's keys on one model. Returns (raw, None) on
+        success, or (None, failure): 503 when the model is busy (worth a
+        retry), "unavailable" for any other 5xx or a timeout (not worth a
+        retry, but the model should cool off), or None when the keys failed
+        for their own reasons (quota, malformed reply)."""
         # 2026-08-24: logged to confirm/rule out a suspected hidden latency
         # multiplier — a thinking-truncated malformed reply counts as "this
         # provider failed" below and falls through to the next key, so one
@@ -508,7 +612,8 @@ class FallbackChatSession:
         # full-latency calls before a turn resolves. grep "L2 provider" on
         # the backend log to see which key actually answered, and how many
         # were tried first.
-        for name, spec, client in _live_first(self._providers):
+        for name, spec, client in _live_first(keys):
+            spec = {**spec, "model": model}
             try:
                 if spec["kind"] == "openai":
                     raw = _call_openai_compatible(client, spec, self._system_instruction, self._messages)
@@ -519,13 +624,10 @@ class FallbackChatSession:
                 self._messages.append({"role": "assistant", "content": raw})
                 if errors:
                     logger.info(f"L2 provider fallthrough before success: {' | '.join(errors)}")
-                logger.info(f"L2 provider answered: {name}")
-                return SimpleNamespace(text=raw)
+                logger.info(f"L2 provider answered: {name} ({spec['model']})")
+                return raw, None
             except Exception as e:
-                errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
+                errors.append(f"{name}/{spec['model']}: {type(e).__name__}: {str(e)[:200]}")
                 if not _try_next_provider_after(name, e):
-                    break
-
-        # Don't record the failed user turn's reply — next send_message() will just retry all providers again.
-        logger.error(f"L2: all providers failed — {' | '.join(errors)}")
-        raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+                    return None, 503 if _status_code(e) == 503 else "unavailable"
+        return None, None

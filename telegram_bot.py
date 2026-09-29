@@ -30,6 +30,13 @@ SYNC_INTERVAL_SECONDS = 300  # check Drive for changes every 5 minutes
 
 model = None
 sessions = {}
+
+# A member must never hit a dead end without a way to reach a person, even
+# when every AI provider is down.
+ERROR_REPLY = (
+    "מצטער, לא הצלחתי לענות כרגע. אפשר לנסות שוב בעוד דקה, "
+    "או לפנות לקבלה בטלפון 08-6223399 או במייל lobbysport1@gmail.com."
+)
 # chat_id -> {telegram message_id: chat.turn_count() just before that message's turn}
 # lets an edit rewind the session to right before the edited message and regenerate.
 turn_index = {}
@@ -111,11 +118,11 @@ async def _process_turn(chat_id, message_id, user_text, message, context):
         parsed = bot_core.parse_reply(response.text)
     except ValueError as e:
         logger.error(f"Malformed structured reply for chat_id {chat_id}: {e}")
-        await message.reply_text("מצטער, אירעה שגיאה בעיבוד התשובה. אנא נסה שוב.")
+        await message.reply_text(ERROR_REPLY)
         return
     except Exception as e:
         logger.error(f"Error calling Gemini API for chat_id {chat_id}: {e}")
-        await message.reply_text("מצטער, אירעה שגיאה בחיבור לשרת. אנא נסה שוב בעוד מספר רגעים.")
+        await message.reply_text(ERROR_REPLY)
         return
     finally:
         typing_task.cancel()

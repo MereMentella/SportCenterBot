@@ -38,6 +38,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
 logger = logging.getLogger(__name__)
+# httpx logs every request URL at INFO, and Telegram's URLs carry the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 KNOWLEDGE_BASE_FOLDER = os.path.join(os.path.dirname(__file__), "knowledge_base")
 RECEPTION_PHONE = "08-6223399"
@@ -60,7 +62,24 @@ STOPWORDS = {
 # section of the matched topic is actually about pricing.
 PRICE_WORDS = {"עולה", "עלות", "עלה", "מחיר", "מחירון"}
 
-# topic keyword -> substring of the KB filename it points at.
+# Opening-hours intent. Read from the raw message (several are stopwords), and
+# bias toward the "שעות" section of a topic the message already points at.
+HOURS_WORDS = {
+    "שעות", "שעה", "מתי", "פתוח", "פתוחה", "פתוחים", "פותח", "פותחים", "נפתח",
+    "נפתחת", "סגור", "סגורה", "סגורים", "סוגר", "סוגרים", "נסגר", "נסגרת",
+}
+
+# A message made only of these words is small talk, not a question.
+GREETING_WORDS = {
+    "שלום", "היי", "הי", "הלו", "אהלן", "היוש", "בוקר", "ערב", "צהריים",
+    "צהרים", "לילה", "טוב", "מה", "נשמע", "קורה", "שלומך", "שלומכם",
+    "hi", "hello", "hey",
+    "תודה", "תודות", "רבה", "סבבה", "אוקי", "אוקיי", "מעולה", "אחלה",
+    "ok", "thanks", "thank", "you",
+}
+THANKS_WORDS = {"תודה", "תודות", "רבה", "סבבה", "אוקי", "אוקיי", "מעולה", "אחלה", "ok", "thanks", "thank"}
+
+# topic keyword -> word(s) of the KB topic title or section header it points at.
 SYNONYMS = {
     "בריכה": "בריכה",
     "שחיה": "בריכה",
@@ -71,22 +90,73 @@ SYNONYMS = {
     "סטודיו": "חדר כושר",
     "טניס": "טניס",
     "מגרש": "טניס",
-    "מנוי": "מנויים",
-    "מנויים": "מנויים",
-    "כרטיסיה": "מנויים",
-    # Combined membership now lives as a section inside both בריכה and חדר כושר
-    # (no standalone topic). "משולב" points at a word only that section's
-    # header carries, so a combined-membership question lands on it rather than
-    # tying between the two plain price lists.
-    "משולב": "משולב",
-    "משולבים": "משולב",
-    "ביטול": "ביטולים",
-    "לבטל": "ביטולים",
-    "מבטלים": "ביטולים",
-    "בטל": "ביטולים",
-    "הקפאה": "ביטולים",
-    "להקפיא": "ביטולים",
-    "מקפיאים": "ביטולים",
+    "טנס": "טניס",
+    # A plain "מנוי" is a pool/gym price question, left to token scoring (which
+    # ties them and asks which one). Renewal is the app section's job.
+    "לחדש": "מנויים",
+    "מחדשים": "מנויים",
+    "חידוש": "מנויים",
+    "להאריך": "מנויים",
+    # Discounts live inside each facility's price list.
+    "הנחה": "מחירון",
+    "הנחות": "מחירון",
+    "חייל": "מחירון",
+    "חיילים": "מחירון",
+    "חיילת": "מחירון",
+    "סטודנט": "מחירון",
+    "סטודנטים": "מחירון",
+    "סטודנטית": "מחירון",
+    "אזרח": "מחירון",
+    "ותיק": "מחירון",
+    "ותיקים": "מחירון",
+    "פנסיונר": "מחירון",
+    "גמלאי": "מחירון",
+    "מילואים": "מחירון",
+    "נכה": "מחירון",
+    "נכים": "מחירון",
+    # The app's QR code is the chip's replacement at the gates, so a forgotten
+    # or lost chip lands there.
+    "צ'יפ": "מידע אישי",
+    "ציפ": "מידע אישי",
+    "מאמן": "נהלי חדר כושר",
+    "מאמנת": "נהלי חדר כושר",
+    "מאמנים": "נהלי חדר כושר",
+    "אימון": "נהלי חדר כושר",
+    "אימונים": "נהלי חדר כושר",
+    # "Is the roof open?" is about the pool rules, not opening hours.
+    "גג": "נהלי בריכה",
+    "מקורה": "נהלי בריכה",
+    "טמפרטורה": "נהלי בריכה",
+    "טמפרטורת": "נהלי בריכה",
+    "חימום": "נהלי בריכה",
+    "מחוממת": "נהלי בריכה",
+    "פעוטות": "מתקנים",
+    "פעוטים": "מתקנים",
+    "פעוט": "מתקנים",
+    "תינוק": "מתקנים",
+    "תינוקות": "מתקנים",
+    # The swimming association, water park and therapy pool are reached
+    # through פרטי קשר.
+    "אקדמיה": "קשר",
+    "איגוד": "קשר",
+    "אגודה": "קשר",
+    "אגודת": "קשר",
+    "פארק": "קשר",
+    "טיפולית": "קשר",
+    # Kids' classes are the swimming association's, but through the title's
+    # plain word "פרטי" rather than the stronger "קשר", so a gym-class
+    # question (חוגים בחדר כושר) still goes to the gym.
+    "חוג": "פרטי",
+    "חוגים": "פרטי",
+    "חוגי": "פרטי",
+    # Cancelling or freezing is done through reception.
+    "ביטול": "קשר",
+    "לבטל": "קשר",
+    "מבטלים": "קשר",
+    "בטל": "קשר",
+    "הקפאה": "קשר",
+    "להקפיא": "קשר",
+    "מקפיאים": "קשר",
     "טלפון": "קשר",
     "קבלה": "קשר",
     "מייל": "קשר",
@@ -98,14 +168,26 @@ SYNONYMS = {
     "התחברות": "תמיכה",
     "לוקר": "מתקנים",
     "לוקרים": "מתקנים",
+    "מנעול": "מתקנים",
+    "מנעולים": "מתקנים",
     "מלתחות": "מתקנים",
+    "מלתחה": "מתקנים",
     "מקלחת": "מתקנים",
     "מקלחות": "מתקנים",
 }
 
+# Typo tolerance (one edit) only for the facility and topic names members
+# actually misspell. Every other keyword must match exactly: they're many and
+# short, and one edit turns ordinary words into them (נשים→נכים, לחדר→לחדש,
+# זוגי→חוגי).
+FUZZY_KEYS = {
+    "בריכה", "שחיה", "שחייה", "כושר", "מכון", "סטודיו", "טניס", "מגרש",
+    "אפליקציה", "התחברות", "להתחבר", "סיסמה", "טלפון", "לוקרים", "מלתחות", "מקלחות",
+}
+
 # Action/intent targets outrank plain topic nouns, so "how do I cancel a
-# membership" routes to cancellations, not the membership price list.
-INTENT_TARGETS = {"ביטולים", "קשר", "תמיכה"}
+# membership" routes to the contact details, not the membership price list.
+INTENT_TARGETS = {"קשר", "תמיכה"}
 
 PREFIX_LETTERS = "ובכלמשה"
 
@@ -123,13 +205,20 @@ topics = []
 # topic even if two topics happen to share a section header string.
 sessions = {}
 
+# chat_id -> {button label: (topic_i, section_j)} offered by the last "which
+# one did you mean?" reply. One-shot: cleared by the next message.
+choices = {}
+
 
 def normalize(text):
-    """Lowercase-equivalent for Hebrew: strip niqqud/punctuation, fold final letters."""
+    """Lowercase-equivalent for Hebrew: strip niqqud/punctuation, fold final
+    letters. Geresh/gershayim and quote marks are dropped rather than spaced,
+    so צ'יפ / צ׳יפ stay one word (ציפ) instead of splitting into צ + יפ."""
     text = unicodedata.normalize("NFKD", text)
     text = "".join(ch for ch in text if not unicodedata.combining(ch))
     text = text.translate(FINAL_LETTERS)
-    return re.sub(r"[^\w\s]", " ", text)
+    text = re.sub(r"['\"`׳״‘’“”]", "", text)
+    return re.sub(r"[^\w\s]", " ", text).lower()
 
 
 # Fold the lookup tables through the same normalization as incoming text,
@@ -137,10 +226,22 @@ def normalize(text):
 STOPWORDS = {normalize(w).strip() for w in STOPWORDS}
 SYNONYMS = {normalize(k).strip(): v for k, v in SYNONYMS.items()}
 PRICE_WORDS = {normalize(w).strip() for w in PRICE_WORDS}
+FUZZY_KEYS = {normalize(w).strip() for w in FUZZY_KEYS}
+HOURS_WORDS = {normalize(w).strip() for w in HOURS_WORDS}
+GREETING_WORDS = {normalize(w).strip() for w in GREETING_WORDS}
+THANKS_WORDS = {normalize(w).strip() for w in THANKS_WORDS}
 
 
 def tokenize(text):
-    return [w for w in normalize(text).split() if w and w not in STOPWORDS]
+    """Content words. Bare numbers are dropped: in the KB they're prices and
+    times, so "ילד בן 8" would otherwise match the "8" in "8,950"."""
+    return [w for w in normalize(text).split() if w and w not in STOPWORDS and not w.isdigit()]
+
+
+def _has_phrase(phrase, text):
+    """Whole-word containment of an already-normalized phrase, so a target like
+    "הנחות" matches the header "הנחות" but not "והנחות" inside another one."""
+    return f" {' '.join(phrase.split())} " in f" {' '.join(text.split())} "
 
 
 def parse_sections(raw_text):
@@ -154,6 +255,11 @@ def parse_sections(raw_text):
     label (short, or ends with ':'); otherwise it's a trailing continuation
     sentence appended to the current body. Covers both the header-per-block
     files and the flat bullet-list files in this KB.
+
+    A file that marks its sections with "##" lines works differently: only
+    "##" lines start a section (a button), and any other non-bullet line is a
+    sub-label inside the current section (e.g. "רחצה נפרדת:" inside the price
+    list), rendered bold.
     """
     text = raw_text.lstrip("﻿").strip()
     lines = [l.strip() for l in text.split("\n") if l.strip()]
@@ -162,6 +268,7 @@ def parse_sections(raw_text):
 
     page_title = lines[0].lstrip("#").strip()
     rest = lines[1:]
+    explicit_sections = any(l.startswith("##") for l in rest)
     sections = []
     header = None
     body = []
@@ -186,7 +293,7 @@ def parse_sections(raw_text):
             header = raw.lstrip("#").strip().rstrip(":").strip()
             body = []
             i += 1
-        elif raw.startswith("*"):
+        elif raw.startswith("*") or explicit_sections:
             if header is None:
                 header = page_title
             body.append(raw)
@@ -246,7 +353,9 @@ def build_index():
             {
                 "header": header,
                 "body": body,
-                "tokens": set(tokenize(header)) | set(tokenize(body)),
+                # Prefix-stripped forms too (הטיפולית -> טיפולית), so a bare
+                # word the member types meets the KB's prefixed one.
+                "tokens": {v for w in tokenize(header + " " + body) for v in _variants(w)},
             }
             for header, body in sections
         ]
@@ -310,7 +419,7 @@ def _levenshtein(a, b):
 def _resolve_target(word):
     """Maps one user word to a topic target: an exact SYNONYMS hit on the word
     or a prefix-stripped variant (penalty 0), else a typo-tolerant match — a
-    synonym key one edit away (בריחה→בריכה, penalty 1). Returns (target,
+    FUZZY_KEYS key one edit away (בריחה→בריכה, penalty 1). Returns (target,
     penalty) or (None, 0). The 4-char floor keeps short words from fuzzing
     into unrelated topics."""
     for variant in _variants(word):
@@ -321,9 +430,68 @@ def _resolve_target(word):
         if len(variant) < 4:
             continue
         for key, target in SYNONYMS.items():
-            if len(key) >= 4 and _levenshtein(variant, key) <= 1:
+            if key in FUZZY_KEYS and _levenshtein(variant, key) <= 1:
                 return target, 1
     return None, 0
+
+
+def _hours_intent(user_text):
+    return any(v in HOURS_WORDS for w in normalize(user_text).split() for v in _variants(w))
+
+
+def _rank(user_text):
+    """Scores every section against the message. Returns [(topic_i,
+    best_section_j, score)] for every topic that scored, best first."""
+    words = tokenize(user_text)
+    if not words:
+        return []
+
+    # Parenthetical clarifiers (e.g. "(בריכה + חדר כושר)") shouldn't let a
+    # combo topic's title outscore the dedicated topic they're clarifying.
+    title_cores = [normalize(re.sub(r"\(.*?\)", "", t["title"])).strip() for t in topics]
+    # Targets that name a topic, not one section. A keyword aimed at one
+    # section (משפחתי -> מנויים שנתיים) outweighs the generic price bonus plus
+    # a common word; a topic keyword that merely also appears in another
+    # topic's header (טניס in the app's booking section) doesn't.
+    topic_targets = {
+        target for target in set(SYNONYMS.values())
+        if any(_has_phrase(normalize(target).strip(), core) for core in title_cores)
+    }
+
+    resolved = {word: _resolve_target(word) for word in set(words)}
+    hours = _hours_intent(user_text)
+
+    scores = {}
+    for ti, topic in enumerate(topics):
+        title_core = title_cores[ti]
+        for si, section in enumerate(topic["sections"]):
+            header = normalize(section["header"])
+            score = 0
+            for word in words:
+                target, penalty = resolved[word]
+                if target:
+                    nt = normalize(target).strip()
+                    if nt and _has_phrase(nt, title_core):
+                        score += (6 if target in INTENT_TARGETS else 4) - penalty
+                    elif nt and _has_phrase(nt, header):
+                        score += (5 if target in INTENT_TARGETS else 3 if target in topic_targets else 4) - penalty
+                if any(v in section["tokens"] for v in _variants(word)):
+                    score += 1
+                if word in PRICE_WORDS and "מחיר" in header:
+                    score += 2
+            # Only within a topic the message already points at: a bare "when
+            # is it open" names no facility, and clarify_options handles it.
+            if score and hours and _has_phrase("שעות", header):
+                score += 3
+            if score:
+                scores[(ti, si)] = score
+
+    ranked = []
+    for ti in {ti for ti, _ in scores}:
+        si = max(range(len(topics[ti]["sections"])), key=lambda s: (scores.get((ti, s), -1), -s))
+        ranked.append((ti, si, scores[(ti, si)]))
+    ranked.sort(key=lambda r: (-r[2], r[0]))
+    return ranked
 
 
 def match_section(user_text):
@@ -331,64 +499,35 @@ def match_section(user_text):
     None if there's no hit or the top two *topics* tie (ambiguous). Ties
     between sections within the same topic are not ambiguous — the topic
     is what the user is actually deciding between."""
-    words = tokenize(user_text)
-    if not words:
+    ranked = _rank(user_text)
+    if not ranked:
         return None
-
-    resolved = {word: _resolve_target(word) for word in set(words)}
-
-    scores = {}
-    for ti, topic in enumerate(topics):
-        # Parenthetical clarifiers (e.g. "(בריכה + חדר כושר)") shouldn't let a
-        # combo topic's title outscore the dedicated topic they're clarifying.
-        title_core = normalize(re.sub(r"\(.*?\)", "", topic["title"])).strip()
-        for si, section in enumerate(topic["sections"]):
-            score = 0
-            for word in words:
-                target, penalty = resolved[word]
-                if target:
-                    nt = normalize(target).strip()
-                    if nt and nt in title_core:
-                        score += (6 if target in INTENT_TARGETS else 4) - penalty
-                    elif nt and nt in normalize(section["header"]):
-                        score += (5 if target in INTENT_TARGETS else 3) - penalty
-                if any(v in section["tokens"] for v in _variants(word)):
-                    score += 1
-                if word in PRICE_WORDS and "מחיר" in normalize(section["header"]):
-                    score += 2
-            if score:
-                scores[(ti, si)] = score
-
-    if not scores:
+    if len(ranked) > 1 and ranked[0][2] == ranked[1][2]:
         return None
+    return ranked[0][:2]
 
-    def best_section(ti):
-        best_si, best_score = None, -1
-        for si in range(len(topics[ti]["sections"])):
-            score = scores.get((ti, si), -1)
-            if score > best_score:
-                best_score = score
-                best_si = si
-        return best_si
 
-    topic_best = {}
-    for (ti, si), score in scores.items():
-        if score > topic_best.get(ti, -1):
-            topic_best[ti] = score
-    ranked_topics = sorted(topic_best.items(), key=lambda kv: kv[1], reverse=True)
-    if len(ranked_topics) > 1 and ranked_topics[0][1] == ranked_topics[1][1]:
-        # A tie between topics is normally ambiguous → fallback. Exception: the
-        # same duplicated section lives in two topics (the combined-membership
-        # block sits in both בריכה and חדר כושר), so if both tied topics' best
-        # section shares the same header, it's not really ambiguous — answer
-        # from the first.
-        t0, t1 = ranked_topics[0][0], ranked_topics[1][0]
-        h0 = topics[t0]["sections"][best_section(t0)]["header"]
-        h1 = topics[t1]["sections"][best_section(t1)]["header"]
-        if h0 != h1:
-            return None
-    winning_topic = ranked_topics[0][0]
-    return (winning_topic, best_section(winning_topic))
+def clarify_options(user_text):
+    """For a message match_section can't settle: the (topic_i, section_j)
+    candidates worth offering as "which one did you mean?" buttons — the tied
+    top topics, or every facility's hours for a bare "when are you open".
+    [] when nothing is worth offering (then it's the plain fallback)."""
+    ranked = _rank(user_text)
+    if not ranked:
+        if not _hours_intent(user_text):
+            return []
+        options = []
+        for ti, topic in enumerate(topics):
+            for si, section in enumerate(topic["sections"]):
+                if _has_phrase("שעות", normalize(section["header"])):
+                    options.append((ti, si))
+                    break
+        return options
+    top = ranked[0][2]
+    tied = [(ti, si) for ti, si, score in ranked if score == top]
+    if top < 2 or not 2 <= len(tied) <= 4:
+        return []
+    return tied
 
 
 def section_text(topic_i, section_j):
@@ -401,10 +540,17 @@ def section_text(topic_i, section_j):
     title — so they render under the title alone rather than "title — title"."""
     topic = topics[topic_i]
     section = topic["sections"][section_j]
-    body = "\n".join(
-        "• " + line[1:].lstrip() if line.startswith("*") else line
-        for line in section["body"].split("\n")
-    )
+    lines = []
+    for line in section["body"].split("\n"):
+        if line.startswith("*"):
+            lines.append("• " + line[1:].lstrip())
+        elif line.endswith(":"):
+            if lines:
+                lines.append("")
+            lines.append(f"*{line}*")
+        else:
+            lines.append(line)
+    body = "\n".join(lines)
     if len(topic["sections"]) == 1:
         heading = topic["title"]
     else:
@@ -416,6 +562,13 @@ MENU_TEXT = "במה אפשר לעזור? בחרו נושא:"
 FALLBACK_TEXT = (
     "לא מצאתי תשובה לשאלה הזאת. 🤔\n"
     f"אפשר לבחור נושא מהתפריט, או לפנות לקבלה: {RECEPTION_PHONE}\n\n" + MENU_TEXT
+)
+CLARIFY_TEXT = "למה הכוונה? בחרו: 👇"
+GREETING_TEXT = "שלום! 👋\n" + MENU_TEXT
+THANKS_TEXT = "בשמחה! 😊\nאם יש עוד שאלה, בחרו נושא:"
+NON_TEXT_TEXT = (
+    "אני עונה רק על הודעות כתובות. 🙂\n"
+    f"אפשר לבחור נושא מהתפריט, או לפנות לקבלה: {RECEPTION_PHONE}"
 )
 
 
@@ -429,9 +582,19 @@ async def send_typed(context, chat_id, text, reply_markup):
     )
 
 
+async def send_section(context, chat_id, topic_i, section_j):
+    if len(topics[topic_i]["sections"]) == 1:
+        sessions[chat_id] = None
+        await send_typed(context, chat_id, section_text(topic_i, 0), topic_keyboard())
+    else:
+        sessions[chat_id] = topic_i
+        await send_typed(context, chat_id, section_text(topic_i, section_j), section_keyboard(topic_i))
+
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     sessions[chat_id] = None
+    choices.pop(chat_id, None)
     welcome = "שלום! ברוכים הבאים לבוט המידע של מרכז הספורט. 🏊‍♂️🎾\n" + MENU_TEXT
     await send_typed(context, chat_id, welcome, topic_keyboard())
 
@@ -439,6 +602,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def menu_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     sessions[chat_id] = None
+    choices.pop(chat_id, None)
     await send_typed(context, chat_id, MENU_TEXT, topic_keyboard())
 
 
@@ -446,6 +610,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     user_text = (update.message.text or "").strip()
     if not user_text:
+        return
+
+    # A tap on one of the "which one did you mean?" buttons answers the
+    # section that was offered. Any other message drops the offer.
+    offered = choices.pop(chat_id, None)
+    if offered and user_text in offered:
+        await send_section(context, chat_id, *offered[user_text])
         return
 
     # Reply-keyboard taps arrive as ordinary text messages that exactly match
@@ -492,18 +663,39 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    words = normalize(user_text).split()
+    if words and all(w in GREETING_WORDS for w in words):
+        sessions[chat_id] = None
+        text = THANKS_TEXT if any(w in THANKS_WORDS for w in words) else GREETING_TEXT
+        await send_typed(context, chat_id, text, topic_keyboard())
+        return
+
     match = match_section(user_text)
     if match:
-        topic_i, section_j = match
-        if len(topics[topic_i]["sections"]) == 1:
-            sessions[chat_id] = None
-            await send_typed(context, chat_id, section_text(topic_i, 0), topic_keyboard())
-        else:
-            sessions[chat_id] = topic_i
-            await send_typed(context, chat_id, section_text(topic_i, section_j), section_keyboard(topic_i))
-    else:
-        sessions[chat_id] = None
-        await send_typed(context, chat_id, FALLBACK_TEXT, topic_keyboard())
+        await send_section(context, chat_id, *match)
+        return
+
+    sessions[chat_id] = None
+    options = clarify_options(user_text)
+    if options:
+        # Labelled by topic title alone: the tied candidates are always from
+        # different topics, and the section is implied by the question.
+        choices[chat_id] = {topics[ti]["title"]: (ti, si) for ti, si in options}
+        rows = [[KeyboardButton(label)] for label in choices[chat_id]]
+        rows.append([KeyboardButton(HOME_LABEL)])
+        await send_typed(context, chat_id, CLARIFY_TEXT, ReplyKeyboardMarkup(rows, resize_keyboard=True))
+        return
+
+    await send_typed(context, chat_id, FALLBACK_TEXT, topic_keyboard())
+
+
+async def handle_non_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Voice notes, photos, stickers, files: say so and show the menu, rather
+    than leaving the member with no reply at all."""
+    chat_id = update.effective_chat.id
+    sessions[chat_id] = None
+    choices.pop(chat_id, None)
+    await send_typed(context, chat_id, NON_TEXT_TEXT, topic_keyboard())
 
 
 def main():
@@ -523,6 +715,12 @@ def main():
     application.add_handler(CommandHandler("start", start))
     application.add_handler(CommandHandler("menu", menu_command))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    application.add_handler(
+        MessageHandler(
+            filters.UpdateType.MESSAGE & ~filters.TEXT & ~filters.COMMAND & ~filters.StatusUpdate.ALL,
+            handle_non_text,
+        )
+    )
 
     print("=" * 60)
     section_count = sum(len(t["sections"]) for t in topics)

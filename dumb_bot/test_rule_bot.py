@@ -9,6 +9,7 @@ no live chat needed. Run after any change to rule_bot.py or knowledge_base/:
     python3 test_rule_bot.py
 """
 
+import re
 import sys
 import asyncio
 
@@ -70,6 +71,21 @@ async def main():
 
     check(len(rule_bot.topics) > 0, "knowledge_base/ produced at least one topic")
 
+    # Menu structure (Itay, 2026-09-29): one place per piece of information.
+    def menu(prefix):
+        topic = next((t for t in rule_bot.topics if t["title"].startswith(prefix)), None)
+        return [s["header"] for s in topic["sections"]] if topic else None
+
+    price = "מחירון (תושב חוץ - מחיר כפול)"
+    check(menu("בריכה") == ["שעות פעילות", "נהלי בריכה", price], f"pool menu is hours / rules / one price list (got {menu('בריכה')})")
+    check(menu("חדר כושר") == ["שעות פעילות", "נהלי חדר כושר", price], f"gym menu is hours / rules / one price list (got {menu('חדר כושר')})")
+    check(len(menu("פרטי קשר") or []) == 1, "פרטי קשר is one tap, no second menu")
+    check(len(menu("מתקנים כלליים") or []) == 1, "מתקנים כלליים is one tap, no second menu")
+    kb_text = " ".join(s["body"] for t in rule_bot.topics for s in t["sections"])
+    check("פיקדון" not in kb_text, "no chip-deposit info anywhere")
+    for t in rule_bot.topics:
+        check(any(ord(ch) > 0x2600 for ch in t["title"]), f"topic '{t['title']}' has an emoji")
+
     bot = FakeBot()
     ctx = FakeContext(bot)
     chat_id = 1
@@ -116,7 +132,8 @@ async def main():
                 len(reply["text"]) < MAX_ANSWER_CHARS,
                 f"section [{title} / {header}] is short ({len(reply['text'])} chars < {MAX_ANSWER_CHARS})",
             )
-            body_only = reply["text"][len(expected_prefix):]
+            # Bold sub-labels (*רחצה נפרדת:*) are the only Markdown allowed in a body.
+            body_only = re.sub(r"^\*[^*\n]+\*$", "", reply["text"][len(expected_prefix):], flags=re.M)
             check(
                 "*" not in body_only,
                 f"section [{title} / {header}] has no stray '*' left in the body (Markdown-safe)",
@@ -128,7 +145,6 @@ async def main():
     # Free-text fuzzy matching: (query, expected substring in reply, or None for fallback)
     fuzzy_cases = [
         ("מתי הבריכה פתוחה", "בריכה"),
-        ("כמה עולה מנוי משולב", "מנוי משולב"),
         ("לא מגיע לי קוד באפליקציה", "תמיכה"),
         ("שעות חדר כושר", "חדר כושר"),
         ("כמה עולה מגרש טניס", "מחיר"),
@@ -139,9 +155,8 @@ async def main():
         ("מגרש טניט", "טניס"),
         # Cancellations/freezes were re-added to פרטי_קשר by Itay after the
         # initial QA pass removed them — this now correctly resolves again.
-        ("איך מבטלים מנוי", "ביטולים"),
+        ("איך מבטלים מנוי", "פרטי קשר"),
         ("מה מזג האוויר מחר", None),
-        ("שלום", None),
     ]
     for q, expected in fuzzy_cases:
         rule_bot.sessions.clear()
@@ -150,6 +165,105 @@ async def main():
             check(reply["text"] == rule_bot.FALLBACK_TEXT, f"free text '{q}' -> fallback (no confident match)")
         else:
             check(expected in reply["text"], f"free text '{q}' -> reply mentions '{expected}'")
+
+    # Exact routing: (query, topic title prefix, section header substring or
+    # None when any section of the topic is fine). Asserts on the answer's
+    # heading line, so landing on the right topic but the wrong section fails.
+    routing_cases = [
+        ("מתי הבריכה פתוחה", "בריכה", "שעות פעילות"),
+        ("שעות בריכה", "בריכה", "שעות פעילות"),
+        ("עד מתי הבריכה פתוחה היום", "בריכה", "שעות פעילות"),
+        ("מתי חדר הכושר נפתח", "חדר כושר", "שעות פעילות"),
+        ("שעות חדר כושר", "חדר כושר", "שעות פעילות"),
+        ("כמה עולה כניסה לבריכה", "בריכה", "מחירון"),
+        ("מחיר רחצה נפרדת", "בריכה", "מחירון"),
+        ("מנוי משולב לבריכה", "בריכה", "מחירון"),
+        ("שכחתי את הצ'יפ שלי", "תמיכה", "מידע אישי"),
+        ("איבדתי את הצ׳יפ", "תמיכה", "מידע אישי"),
+        ("אפשר להביא מאמן אישי", "חדר כושר", "נהלי חדר כושר"),
+        ("מאמן אישי", "חדר כושר", "נהלי חדר כושר"),
+        ("בריכת פעוטות", "מתקנים", None),
+        ("בריכה טיפולית", "פרטי קשר", None),
+        ("פארק המים", "פרטי קשר", None),
+        ("לוקר", "מתקנים", None),
+        ("יש מקלחות", "מתקנים", None),
+        ("יש חוגים לילדים?", "פרטי קשר", None),
+        ("חוגים בחדר כושר", "חדר כושר", None),
+        ("טנס", "מגרשי טניס", None),
+        ("איך מחדשים מנוי", "תמיכה", "מדיניות מנויים"),
+        ("רוצה לבטל מנוי", "פרטי קשר", None),
+        # One edit from a section keyword isn't a typo of it (לנשים/נכים, לחדר/לחדש).
+        ("שעות רחצה נפרדת לנשים", "בריכה", "מחירון"),
+        ("מאיזה גיל אפשר להיכנס לחדר כושר", "חדר כושר", "נהלי חדר כושר"),
+        ("הבריכה מקורה? הגג פתוח?", "בריכה", "נהלי בריכה"),
+        # Numbers in a question don't match prices ("8" vs "8,950").
+        ("ילד בן 8 יכול לבוא לבריכה לבד", "בריכה", "נהלי בריכה"),
+    ]
+    for q, topic_prefix, header_part in routing_cases:
+        rule_bot.sessions.clear()
+        reply = await send(ctx, chat_id, q)
+        heading = reply["text"].split("\n")[0]
+        ok = heading.startswith(f"*{topic_prefix}") and (header_part is None or header_part in heading)
+        check(ok, f"free text '{q}' -> [{topic_prefix} / {header_part}] (got '{heading}')")
+
+    def button_labels(reply):
+        return [b.text for row in reply["reply_markup"].keyboard for b in row if b.text != rule_bot.HOME_LABEL]
+
+    # Ambiguous between facilities: ask which one, offering only the tied topics.
+    clarify_cases = [
+        ("כמה עולה מנוי", {"בריכה", "חדר כושר"}),
+        ("מחיר מנוי חודשי", {"בריכה", "חדר כושר"}),
+        ("יש הנחה לחיילים", {"בריכה", "חדר כושר"}),
+        ("הנחה לאזרח ותיק", {"בריכה", "חדר כושר"}),
+        ("יש הנחה לסטודנטים", {"בריכה", "חדר כושר"}),
+        ("תושב חוץ", {"בריכה", "חדר כושר"}),
+        ("כמה עולה מנוי משולב", {"בריכה", "חדר כושר"}),
+        ("מנוי שנתי זוגי", {"בריכה", "חדר כושר"}),
+        ("מתי פתוח", {"בריכה", "חדר כושר", "מגרשי טניס"}),
+    ]
+    for q, expected_topics in clarify_cases:
+        rule_bot.sessions.clear()
+        reply = await send(ctx, chat_id, q)
+        labels = button_labels(reply) if reply["text"] == rule_bot.CLARIFY_TEXT else []
+        got = {p for p in expected_topics if any(l.startswith(p) for l in labels)}
+        check(
+            got == expected_topics and len(labels) == len(expected_topics),
+            f"free text '{q}' -> asks which of {sorted(expected_topics)} (got {labels})",
+        )
+
+    # Tapping a clarify choice answers the section that was tied, not the topic menu.
+    for q, tap_prefix, header_part in [
+        ("כמה עולה מנוי", "בריכה", "מחירון"),
+        ("יש הנחה לחיילים", "חדר כושר", "מחירון"),
+    ]:
+        rule_bot.sessions.clear()
+        reply = await send(ctx, chat_id, q)
+        label = next((l for l in button_labels(reply) if l.startswith(tap_prefix)), None)
+        reply = await send(ctx, chat_id, label) if label else {"text": ""}
+        heading = reply["text"].split("\n")[0]
+        check(
+            heading.startswith(f"*{tap_prefix}") and header_part in heading,
+            f"after '{q}', tapping '{tap_prefix}' answers [{tap_prefix} / {header_part}] (got '{heading}')",
+        )
+    # ...and the choice doesn't linger: the same button tapped later opens the topic menu.
+    reply = await send(ctx, chat_id, label)
+    check("באיזה נושא" in reply["text"], "a clarify choice is one-shot; a later tap opens the topic menu")
+
+    # Greetings and thanks get a human reply, not "didn't find an answer".
+    for q, expected_text in [
+        ("שלום", rule_bot.GREETING_TEXT),
+        ("היי", rule_bot.GREETING_TEXT),
+        ("בוקר טוב", rule_bot.GREETING_TEXT),
+        ("תודה", rule_bot.THANKS_TEXT),
+        ("תודה רבה!", rule_bot.THANKS_TEXT),
+    ]:
+        rule_bot.sessions.clear()
+        reply = await send(ctx, chat_id, q)
+        check(reply["text"] == expected_text, f"'{q}' -> greeting/thanks reply, not fallback")
+
+    # Voice notes, photos, stickers: an answer, never silence.
+    await rule_bot.handle_non_text(FakeUpdate(chat_id), ctx)
+    check(bot.sent[-1]["text"] == rule_bot.NON_TEXT_TEXT, "non-text message -> 'text only' reply with the menu")
 
     # Session continuity: a fuzzy match should set the topic context so the
     # next section tap resolves without re-tapping the topic button.
