@@ -19,14 +19,18 @@ from telegram.ext import (
 
 import bot_core
 import drive_sync
+import schedule_render
 import sheets_write
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s", level=logging.INFO
 )
 logger = logging.getLogger(__name__)
+# httpx logs every request URL at INFO, and Telegram's URLs carry the bot token.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 SYNC_INTERVAL_SECONDS = 300  # check Drive for changes every 5 minutes
+LOCAL_CHECK_INTERVAL_SECONDS = 15  # check local files (L3 edits) every 15 seconds
 
 model = None
 sessions = {}
@@ -44,7 +48,7 @@ turn_index = {}
 
 def initialize_gemini():
     """Startup-only: configures the API key and builds the first model. Exits on failure."""
-    global model
+    global model, _local_fingerprint
     try:
         bot_core.configure_providers()
     except RuntimeError as e:
@@ -53,6 +57,7 @@ def initialize_gemini():
 
     print("Loading bot files...")
 
+    _local_fingerprint = _local_inputs_fingerprint()
     try:
         model = bot_core.build_model()
     except Exception as e:
@@ -168,26 +173,63 @@ async def handle_edited_message(update: Update, context: ContextTypes.DEFAULT_TY
     await _process_turn(chat_id, message_id, user_text, update.edited_message, context)
 
 
+def _local_inputs_fingerprint():
+    """mtime + size of every local file build_model() reads. L3 writes these
+    directly (KB edits, notices -> special_instructions.txt, publishing a
+    schedule month in data/schedule.json), so a change here has to reach the
+    bot without waiting for Drive."""
+    paths = ["system_prompt.txt", "special_instructions.txt", schedule_render.SCHEDULE_JSON]
+    if os.path.isdir(bot_core.KNOWLEDGE_BASE_FOLDER):
+        paths += [
+            os.path.join(bot_core.KNOWLEDGE_BASE_FOLDER, f)
+            for f in sorted(os.listdir(bot_core.KNOWLEDGE_BASE_FOLDER))
+            if f.endswith(".txt")
+        ]
+    fingerprint = []
+    for path in paths:
+        try:
+            st = os.stat(path)
+            fingerprint.append((path, st.st_mtime_ns, st.st_size))
+        except FileNotFoundError:
+            fingerprint.append((path, None, None))
+    return tuple(fingerprint)
+
+
+_local_fingerprint = None
+
+
+async def check_for_local_updates(context: ContextTypes.DEFAULT_TYPE):
+    """Runs every LOCAL_CHECK_INTERVAL_SECONDS. Rebuilds the model when a
+    local knowledge file changed (an L3 edit)."""
+    if _local_inputs_fingerprint() != _local_fingerprint:
+        _rebuild_model("Local knowledge files changed")
+
+
 async def check_for_knowledge_updates(context: ContextTypes.DEFAULT_TYPE):
     """Runs periodically. If Drive content changed, rebuilds the model and
     refreshes all active sessions to use the latest knowledge."""
-    global model
     try:
         changed = drive_sync.sync_all()
     except Exception as e:
         logger.error(f"Drive sync failed: {e}")
         return
 
-    if not changed:
-        return
+    if changed:
+        _rebuild_model("Knowledge base changed in Drive")
 
-    logger.info("Knowledge base changed in Drive — rebuilding model...")
+
+def _rebuild_model(reason):
+    global model, _local_fingerprint
+    # Taken before the build, so a file written mid-build triggers one more.
+    fingerprint = _local_inputs_fingerprint()
+    logger.info(f"{reason} — rebuilding model...")
     try:
         new_model = bot_core.build_model()
     except Exception as e:
-        logger.error(f"Rebuild failed after Drive sync, keeping previous model: {e}")
+        logger.error(f"Rebuild failed, keeping previous model: {e}")
         return
 
+    _local_fingerprint = fingerprint
     model = new_model
     refreshed = 0
     for chat_id in list(sessions.keys()):
@@ -228,10 +270,14 @@ def main():
     application.job_queue.run_repeating(
         check_for_knowledge_updates, interval=SYNC_INTERVAL_SECONDS, first=SYNC_INTERVAL_SECONDS
     )
+    application.job_queue.run_repeating(
+        check_for_local_updates, interval=LOCAL_CHECK_INTERVAL_SECONDS, first=LOCAL_CHECK_INTERVAL_SECONDS
+    )
 
     print("=" * 60)
     print("Telegram Sport Center Bot has started successfully!")
     print(f"Checking Drive for knowledge base updates every {SYNC_INTERVAL_SECONDS} seconds.")
+    print(f"Checking local knowledge files (L3 edits) every {LOCAL_CHECK_INTERVAL_SECONDS} seconds.")
     print("Bot is now listening for messages... Press Ctrl+C to exit.")
     print("=" * 60)
 

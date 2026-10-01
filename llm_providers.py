@@ -103,7 +103,7 @@ PROVIDER_SPECS = {
     },
 }
 
-# L2 member chat only (L3's agent keeps PROVIDER_SPECS' model). 2026-09-29,
+# L2 member chat and, since 2026-09-30, L3's agent (tool_chat). 2026-09-29,
 # Itay's call: 3.5-flash first, after 3.6-flash answered two live test turns
 # in a row with 503 "model is currently experiencing high demand". Each entry
 # is (provider, model, retries): a 503 gets that many retries on the same model after
@@ -121,11 +121,15 @@ PROVIDER_SPECS = {
 # (29s-2min answers, an empty reply, and "rate-limited upstream" on the
 # rest). With no credit on the account it answers 402 in a fraction of a
 # second and the turn moves on to Gemini.
+# 2026-09-30, Itay's call: Gemini only 3.5-flash or newer, so
+# gemini-3-flash-preview is out and gemini-3.8-flash is in. Order from that
+# day's live timings: 3.6-flash answered every L2/L3 call (~3.3s / ~1.5-2.3s),
+# 3.8-flash answered L3 (4.7s) but 503'd on L2, 3.5-flash 503'd on every call.
 L2_MODEL_PLAN = [
     ("openrouter", "openai/gpt-4.1-mini", 0),
-    ("gemini", "gemini-3.5-flash", 1),
-    ("gemini", "gemini-3.6-flash", 0),
-    ("gemini", "gemini-3-flash-preview", 0),
+    ("gemini", "gemini-3.6-flash", 1),
+    ("gemini", "gemini-3.8-flash", 0),
+    ("gemini", "gemini-3.5-flash", 0),
 ]
 _RETRY_PAUSE_SECONDS = 2
 # A model that just answered 5xx or timed out is tried last (and without its
@@ -154,8 +158,7 @@ _l2_extra_providers_cache = None
 
 def _l2_extra_providers(present):
     """Clients for the providers L2_MODEL_PLAN names beyond the shared chain
-    (openrouter, which L3 doesn't use), built once, and only for those with a
-    key in .env."""
+    (openrouter), built once, and only for those with a key in .env."""
     global _l2_extra_providers_cache
     if _l2_extra_providers_cache is None:
         names = []
@@ -297,6 +300,14 @@ def _call_openai_compatible(client, spec, system_instruction, messages):
     return resp.choices[0].message.content
 
 
+# gemini-3.8-flash rejects MINIMAL with a 400 (2026-09-30); LOW is its lowest.
+_LOWEST_THINKING_LEVEL = {"gemini-3.8-flash": "LOW"}
+
+
+def _thinking_level(model):
+    return _LOWEST_THINKING_LEVEL.get(model, "MINIMAL")
+
+
 def _call_gemini(client, spec, system_instruction, messages, response_schema):
     contents = [
         genai_types.Content(
@@ -323,54 +334,79 @@ def _call_gemini(client, spec, system_instruction, messages, response_schema):
             # pin was (see PROVIDER_SPECS). MINIMAL stays because it's also
             # the lowest level gemini-3.6-flash accepts, but don't expect
             # seconds from tuning it.
-            thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+            thinking_config=genai_types.ThinkingConfig(thinking_level=_thinking_level(spec["model"])),
         ),
     )
     return resp.text
 
 
 def one_shot_json(providers, prompt):
-    """Single-turn JSON completion tried across the provider chain, for callers
-    that need a raw (non-chat) call resilient to any one provider's quota —
-    e.g. run_tests.py's QA judge. Returns the raw text of the first provider
-    that answers; raises RuntimeError with all errors if none do."""
+    """Single-turn JSON completion over the L2 model plan (OpenRouter ->
+    gemini 3.6 -> 3.8 -> 3.5, same per-model retry + 180s cooldown as the L2
+    chat and L3 agent paths), for callers that need a raw (non-chat) call —
+    the roster parser (roster_parse.parse_week) and run_tests.py's QA judge.
+    Returns the raw text of the first model that answers; raises RuntimeError
+    with every error if none do.
+
+    2026-10-01: was a gemini-only loop that *broke* the chain on any 5xx, so
+    a single 503 on gemini-3.6-flash (frequent "high demand") failed the whole
+    call with no fallback — the roster auto-build errored on the first attempt
+    and only worked on a retry once 3.6 recovered. Now shares tool_chat's plan
+    walk, so a 503 on one model falls through to the next (and to OpenRouter)."""
+    providers = providers + _l2_extra_providers({_provider_of(p[0]) for p in providers})
     errors = []
-    for name, spec, client in _live_first(providers):
+    for provider, model, retries in _l2_plan_now():
+        keys = [p for p in providers if _provider_of(p[0]) == provider]
+        if not keys:
+            continue
+        for attempt in range(1 + retries):
+            if attempt:
+                time.sleep(_RETRY_PAUSE_SECONDS)
+            result, failure = _one_shot_json_keys(keys, model, prompt, errors)
+            if result is not None:
+                return result
+            if failure != 503:
+                break
+        if failure in (503, "unavailable"):
+            _cool_model(provider, model)
+    raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+
+
+def _one_shot_json_keys(keys, model, prompt, errors):
+    """One pass over one provider's keys on one model, same (result, failure)
+    contract as _tool_chat_keys — but for a single-turn JSON completion."""
+    for name, spec, client in _live_first(keys):
         try:
             if spec["kind"] == "openai":
                 resp = client.chat.completions.create(
-                    model=spec["model"],
+                    model=model,
                     messages=[{"role": "user", "content": prompt}],
                     response_format={"type": "json_object"},
+                    # Same OpenRouter credit-reservation cap as L2's call.
+                    max_tokens=2048,
                     timeout=30,
                 )
-                return resp.choices[0].message.content
+                return resp.choices[0].message.content, None
             resp = client.models.generate_content(
-                model=spec["model"],
+                model=model,
                 contents=prompt,
                 config=genai_types.GenerateContentConfig(
                     http_options=genai_types.HttpOptions(timeout=30000),
                     response_mime_type="application/json",
-                    # Gemini thinks by default; on a long enough prompt (e.g.
-                    # agent.py's clarify-continuation calls, which carry the
-                    # original request + question + answer) invisible thinking
-                    # tokens can eat enough of the output budget that
-                    # resp.text comes back mid-JSON with no closing brace.
-                    # Every one_shot_json caller wants a short structured
-                    # object, not reasoning — keep thinking as low as the
-                    # model allows rather than trimming prompts around it.
-                    # 2026-08-25: was thinking_budget=0, which the current
-                    # model (gemini-3.6-flash) rejects with a 400 — MINIMAL is
-                    # the lowest setting it accepts.
-                    thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+                    # Keep thinking as low as the model allows: every caller
+                    # wants a short structured object, not reasoning, and
+                    # invisible thinking tokens can eat the output budget and
+                    # truncate the JSON mid-object. 3.8-flash needs LOW (it
+                    # 400s on MINIMAL); _thinking_level handles that.
+                    thinking_config=genai_types.ThinkingConfig(thinking_level=_thinking_level(model)),
                 ),
             )
-            return resp.text
+            return resp.text, None
         except Exception as e:
-            errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
+            errors.append(f"{name}/{model}: {type(e).__name__}: {str(e)[:200]}")
             if not _try_next_provider_after(name, e):
-                break
-    raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+                return None, 503 if _status_code(e) == 503 else "unavailable"
+    return None, None
 
 
 def _gemini_contents(messages):
@@ -509,20 +545,43 @@ def tool_chat(providers, system_instruction, messages, tools):
     provider's error if none do — same fail-loud contract as one_shot_json,
     since a silent empty result here would look like "the agent chose to say
     nothing" rather than "every provider is down"."""
+    providers = providers + _l2_extra_providers({_provider_of(p[0]) for p in providers})
     errors = []
-    for name, spec, client in _live_first(providers):
+    for provider, model, retries in _l2_plan_now():
+        keys = [p for p in providers if _provider_of(p[0]) == provider]
+        if not keys:
+            continue
+        for attempt in range(1 + retries):
+            if attempt:
+                time.sleep(_RETRY_PAUSE_SECONDS)
+            result, failure = _tool_chat_keys(keys, model, system_instruction, messages, tools, errors)
+            if result is not None:
+                return result
+            if failure != 503:
+                break
+        if failure in (503, "unavailable"):
+            _cool_model(provider, model)
+    raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+
+
+def _tool_chat_keys(keys, model, system_instruction, messages, tools, errors):
+    """One pass over one provider's keys on one model, same (result, failure)
+    contract as FallbackChatSession._try_keys."""
+    for name, spec, client in _live_first(keys):
         try:
             if spec["kind"] == "openai":
                 resp = client.chat.completions.create(
-                    model=spec["model"],
+                    model=model,
                     messages=_openai_messages(system_instruction, messages),
                     tools=_openai_tools(tools),
+                    # Same OpenRouter credit-reservation cap as L2's call.
+                    max_tokens=2048,
                     timeout=30,
                 )
                 parsed = _parse_openai_tool_response(resp.choices[0].message)
             else:
                 resp = client.models.generate_content(
-                    model=spec["model"],
+                    model=model,
                     contents=_gemini_contents(messages),
                     config=genai_types.GenerateContentConfig(
                         system_instruction=system_instruction,
@@ -534,16 +593,17 @@ def tool_chat(providers, system_instruction, messages, tools):
                         # there's no reasoning payoff worth the output-budget
                         # risk here either. 2026-08-25: was thinking_budget=0,
                         # rejected with a 400 by gemini-3.6-flash.
-                        thinking_config=genai_types.ThinkingConfig(thinking_level="MINIMAL"),
+                        thinking_config=genai_types.ThinkingConfig(thinking_level=_thinking_level(model)),
                     ),
                 )
                 parsed = _parse_gemini_tool_response(resp, name)
-            return {"provider": name, **parsed}
+            logger.info(f"L3 provider answered: {name} ({model})")
+            return {"provider": name, **parsed}, None
         except Exception as e:
-            errors.append(f"{name}: {type(e).__name__}: {str(e)[:200]}")
+            errors.append(f"{name}/{model}: {type(e).__name__}: {str(e)[:200]}")
             if not _try_next_provider_after(name, e):
-                break
-    raise RuntimeError("All LLM providers failed. " + " | ".join(errors))
+                return None, 503 if _status_code(e) == 503 else "unavailable"
+    return None, None
 
 
 class FallbackChatSession:
