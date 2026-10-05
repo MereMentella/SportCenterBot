@@ -17,6 +17,7 @@ run_tests.py's QA judge calls Gemini directly and is untouched.
 import json
 import logging
 import os
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -77,6 +78,14 @@ PROVIDER_SPECS = {
         # Used by L2 only, through L2_MODEL_PLAN (which names the model).
         "model": None,
     },
+    "openai": {
+        "env_key": "OPENAI_API_KEY",
+        "kind": "openai",
+        "base_url": "https://api.openai.com/v1",
+        # Last resort only, through L2_MODEL_PLAN (which names the model):
+        # paid per message, so it runs only when every Gemini model failed.
+        "model": None,
+    },
     "gemini": {
         "env_key": "GEMINI_API_KEY",
         "kind": "gemini",
@@ -125,11 +134,17 @@ PROVIDER_SPECS = {
 # gemini-3-flash-preview is out and gemini-3.8-flash is in. Order from that
 # day's live timings: 3.6-flash answered every L2/L3 call (~3.3s / ~1.5-2.3s),
 # 3.8-flash answered L3 (4.7s) but 503'd on L2, 3.5-flash 503'd on every call.
+# 2026-10-05, Itay's call: OpenRouter out (its account has no credit and he
+# won't pay a service he doesn't know). OpenAI direct (same gpt-4.1-mini, his
+# own key with $5 prepaid) goes LAST: tried only after every Gemini model has
+# failed on this turn. While those Gemini models sit in their 180s cooldown,
+# _l2_plan_now() puts the ready OpenAI entry ahead of them, so the next turns
+# don't wait out models that just failed. No OPENAI_API_KEY in .env = skipped.
 L2_MODEL_PLAN = [
-    ("openrouter", "openai/gpt-4.1-mini", 0),
     ("gemini", "gemini-3.6-flash", 1),
     ("gemini", "gemini-3.8-flash", 0),
     ("gemini", "gemini-3.5-flash", 0),
+    ("openai", "gpt-4.1-mini", 0),
 ]
 _RETRY_PAUSE_SECONDS = 2
 # A model that just answered 5xx or timed out is tried last (and without its
@@ -158,7 +173,7 @@ _l2_extra_providers_cache = None
 
 def _l2_extra_providers(present):
     """Clients for the providers L2_MODEL_PLAN names beyond the shared chain
-    (openrouter), built once, and only for those with a key in .env."""
+    (openai), built once, and only for those with a key in .env."""
     global _l2_extra_providers_cache
     if _l2_extra_providers_cache is None:
         names = []
@@ -185,6 +200,15 @@ def _provider_of(label):
 _KEY_COOLDOWN_SECONDS = 60
 _cooldown_until = {}
 _cooldown_lock = threading.Lock()
+
+
+_KEY_PATTERN = re.compile(r"(sk-[A-Za-z0-9]*-?|AIza)[A-Za-z0-9_\-*]{4,}")
+
+
+def _err(name, model, e):
+    """One failure line for the logs, with anything key-shaped scrubbed out:
+    OpenAI's 401 message echoes the start of the key it was given."""
+    return _KEY_PATTERN.sub("[key]", f"{name}/{model}: {type(e).__name__}: {str(e)[:200]}")
 
 
 def _status_code(exc):
@@ -341,8 +365,8 @@ def _call_gemini(client, spec, system_instruction, messages, response_schema):
 
 
 def one_shot_json(providers, prompt):
-    """Single-turn JSON completion over the L2 model plan (OpenRouter ->
-    gemini 3.6 -> 3.8 -> 3.5, same per-model retry + 180s cooldown as the L2
+    """Single-turn JSON completion over the L2 model plan (gemini 3.6 -> 3.8
+    -> 3.5 -> OpenAI as the last resort, same per-model retry + 180s cooldown as the L2
     chat and L3 agent paths), for callers that need a raw (non-chat) call —
     the roster parser (roster_parse.parse_week) and run_tests.py's QA judge.
     Returns the raw text of the first model that answers; raises RuntimeError
@@ -403,7 +427,7 @@ def _one_shot_json_keys(keys, model, prompt, errors):
             )
             return resp.text, None
         except Exception as e:
-            errors.append(f"{name}/{model}: {type(e).__name__}: {str(e)[:200]}")
+            errors.append(_err(name, model, e))
             if not _try_next_provider_after(name, e):
                 return None, 503 if _status_code(e) == 503 else "unavailable"
     return None, None
@@ -600,7 +624,7 @@ def _tool_chat_keys(keys, model, system_instruction, messages, tools, errors):
             logger.info(f"L3 provider answered: {name} ({model})")
             return {"provider": name, **parsed}, None
         except Exception as e:
-            errors.append(f"{name}/{model}: {type(e).__name__}: {str(e)[:200]}")
+            errors.append(_err(name, model, e))
             if not _try_next_provider_after(name, e):
                 return None, 503 if _status_code(e) == 503 else "unavailable"
     return None, None
@@ -687,7 +711,7 @@ class FallbackChatSession:
                 logger.info(f"L2 provider answered: {name} ({spec['model']})")
                 return raw, None
             except Exception as e:
-                errors.append(f"{name}/{spec['model']}: {type(e).__name__}: {str(e)[:200]}")
+                errors.append(_err(name, spec['model'], e))
                 if not _try_next_provider_after(name, e):
                     return None, 503 if _status_code(e) == 503 else "unavailable"
         return None, None
