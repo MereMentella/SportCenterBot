@@ -19,3 +19,8 @@ __pycache__/
 # graphify — generated knowledge graph + build cache, contains machine-local
 # absolute paths (.graphify_python); rebuild cheaply with `graphify update`
 graphify-out/
+
+# WhatsApp Worker
+whatsapp_worker/.dev.vars
+whatsapp_worker/node_modules/
+whatsapp_worker/.wrangler/

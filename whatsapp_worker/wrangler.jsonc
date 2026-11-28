@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sport-center-l1-bot",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-27",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "PHONE_NUMBER_ID": "1486286537899105",
+    "GRAPH_API_VERSION": "v27.0",
+    "CONTENT_DOC_ID": "1B72RFTbuDjA0ogw2-vqRgldPg5pALFuPECHGv_ksyfQ"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "CONTENT_KV",
+      "id": "33867c3890a2432ebe79d46951f183e3"
+    }
+  ]
+}
